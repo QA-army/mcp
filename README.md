@@ -65,9 +65,18 @@ Memory management is undergoing release validation. Use a user session or profil
 
 ## Dynamic PR Tests
 
+The GitHub-first steps below apply when Project Integrations offers **Start PR testing**.
+
+For new PR testing setup, connect the GitHub repository in Project Integrations.
+QA.army selects the first 10 eligible saved Tests for Regression and enables
+Dynamic tests by default. Dynamic execution requires a qualifying isolated
+preview and sufficient Workspace Run allowance. If the sticky PR comment prompts
+**Connect Vercel** or **Reconnect Vercel** for a matching preview, complete access
+in Project Integrations.
+
 Use `prs.list`, `prs.get`, `prs.settings`, `prs.configure`, `prs.usage`, `prs.cancel`, `prs.rerun`, and `prs.promote` to work with Dynamic PR Tests on qualifying Vercel previews. The QA.army API qualifies the preview, checks the current PR revision, and enforces idempotency and Run limits. A claimed WorkOS agent can use `prs.list`, `prs.get`, and explicit `prs.rerun` within the claiming user's authorized Workspace. Use a supported user session or profile credential for settings, configuration, usage, cancellation, and promotion. Deployment-watch permissions are separate. See the [GitHub Pull Request Testing guide](https://docs.qa.army/github-pull-request-testing) for setup.
 
-Use `prs.usage` before discussing consumption. Enabling dynamic Tests automatically executes at most three generated Tests per matching preview. Planning is included, and each completed generated Test consumes one shared Workspace Run. Show that explicit reruns may consume up to three new Runs before requesting one. Mutation tools require `request_key`; retain it after an uncertain response. Promotion creates an editable regression copy without changing the original verification.
+Use `prs.usage` before discussing consumption. QA.army can execute up to three generated Tests per qualifying preview. Planning is included. Each completed generated Test consumes one shared Workspace Run. Show that explicit reruns may consume up to three new Runs before requesting one. Mutation tools require `request_key`; retain it after an uncertain response. Promotion creates an editable regression copy without changing the original verification.
 
 ## ACT outcomes
 
@@ -155,28 +164,32 @@ SHA-256 hashes. Refresh/exchange concurrency and keyring behavior are maintained
 in CLI first, then copied with a new exact revision; MCP has no separate auth
 protocol or credential store.
 
-## Deployment watch Test Groups
+## Deployment watch Regression selection
 
 Use `qa-army prs watch --integration int_...` or MCP
-`prs.watch({integration_id})` to read an existing connected GitHub deployment
-watch. Update its full selection with `qa-army prs watch-update --integration
-int_... --input JSON` or `prs.watch_update({integration_id, ...body})`:
+`prs.watch({integration_id})` to read the watch. Save with
+`qa-army prs watch-update --integration int_... --input JSON` or MCP
+`prs.watch_update({integration_id, ...body})`.
 
 ```json
-{"repository_id":"123456789","test_group_ids":["tgr_00000000000000000000000000000001"],"enabled":true}
+{"repository_id":"123456789","enabled":true}
 ```
 
-Use the repository ID and actual Group IDs returned by the API. Read first and
-include every Group you intend to keep; this replaces the selection, with no
-hidden merge. At most 50 unique same-Project Groups are allowed; an enabled
-watch needs at least one. The same claimed WorkOS identity can manage the watch
-when its claiming user is a current Workspace OWNER. It cannot create a watch,
-change its repository, reconnect GitHub, or grant provider consent. Profile API
-keys and provisional setup credentials do not authorize these watch operations.
+For a new GitHub watch, omitting `test_group_ids` uses the first 10 eligible
+saved Tests in the Project's existing order, or all eligible Tests if fewer
+exist. QA.army freezes the selection for the PR commit. On an existing watch,
+omit the field to keep the saved selection. If you want to change the selected
+Groups, send the complete list of up to 50 unique same-Project Group IDs. A
+nonempty list is required when explicitly setting Groups on an enabled watch.
 
-The receipt contains `deployment_watch`, including its new `version`. PUT has
-no `If-Match` or idempotency-key contract: after an uncertain response, read back
-and reconcile rather than retrying blindly. Changes affect subsequent matching
-deployments; they do not start a manual Run or establish a passing PR check.
-Keep unrelated selected Groups and integration settings intact. Inspect the
-canonical exact-head Runs and screenshots after the next qualified deployment.
+A claimed WorkOS agent whose user is a current Workspace Owner can read and
+update the existing connected repository watch. Set up a new watch or change
+its repository in Project Integrations. Profile API keys and provisional setup
+credentials do not authorize these watch operations. An agent cannot grant
+provider consent.
+
+The `deployment_watch` receipt includes its `version` and, on supporting
+servers, `regression_selection` (`FIRST_SAVED_TESTS` or `TEST_GROUPS`). Read back
+after an uncertain PUT before attempting another write. Keep the existing
+numeric repository ID as a string. Saving the watch configures future qualified
+deployments. Verify coverage from the current commit's check, Runs, and evidence.
