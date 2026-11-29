@@ -1,6 +1,6 @@
 # QA.army MCP
 
-An MCP stdio server for the canonical QA.army REST API: Workspaces, Projects, members, invitations, Test Groups, Tests, and Run lifecycle operations. It owns no execution or tenant policy.
+An MCP (`stdio`) server built by [Perirun](https://perirun.com) for the canonical [QA.army](https://www.qa.army/) REST API: Workspaces, Projects, members, invitations, Test Groups, Tests, PR verifications, and Run lifecycle operations. It connects Claude Code, Codex, Cursor, Windsurf, and other MCP hosts directly to QA.army while owning zero execution or tenant policy. MIT licensed.
 
 ## Develop and run
 
@@ -10,6 +10,19 @@ Node.js 22+:
 npm ci
 npm run validate
 node dist/src/index.js
+```
+
+Example MCP client configuration (`stdio`), reusing the native credential registered once via [`QA-army/cli`](https://github.com/QA-army/cli) (`qa-army auth agent-register`) and paired with [`QA-army/skills`](https://github.com/QA-army/skills) (`gh skill install QA-army/skills`):
+
+```json
+{
+  "mcpServers": {
+    "qa-army": {
+      "command": "node",
+      "args": ["/path/to/mcp/dist/src/index.js"]
+    }
+  }
+}
 ```
 
 The API defaults to `https://api.qa.army`; optional `VENKAT_API_URL` must be HTTPS.
@@ -22,7 +35,16 @@ refresh implementation. Native credentials are sent only to the canonical API
 origin. No token export or second login is required.
 The compatibility binary is `venkat-mcp`. Reserve stdout for MCP. Never print or persist tokens. Hosted MCP connections and a separate MCP browser sign-in are unavailable.
 
-Read [AGENTS.md](AGENTS.md). Keep tool schemas aligned with supported platform/CLI behavior and pass Linux, macOS, and Windows CI.
+Read [SOUL.md](SOUL.md) and [AGENTS.md](AGENTS.md). Keep tool schemas aligned with supported platform/CLI behavior and pass Linux, macOS, and Windows CI.
+
+## Where `mcp` fits in the QA.army & Perirun stack
+
+| Target | Surface | Role of `QA-army/mcp` | Status |
+| --- | --- | --- | --- |
+| **Rung 1–3 — QA.army Cloud** | `https://api.qa.army` ([www.qa.army](https://www.qa.army/pricing)) | Default target today (`$0` Free: **10 saved Tests + 100 one-time Runs**; paid `$39/mo` Starter, `$149/mo` Pro, `$499/mo` Dedicated). | **Available** |
+| **Rung 0 — Self-Hosted MIT** | [`QA-army/qa.army`](https://github.com/QA-army/qa.army) (`localhost`) | Planned local OpenAPI target so coding agents can create Tests and inspect local `Temporal` + `e2e`/`Midscene` Runs without forwarding cloud WorkOS tokens. | **Planned (`v0.1` bootstrap)** |
+| **Standalone `$0` Device Routing** | [`QA-army/open-device-router`](https://github.com/QA-army/open-device-router) (`odr`) | `odr` owns raw browser/simulator/emulator session routing; `QA-army/mcp` owns Test, Group, PR, and Run API tools. | **Separate (`odr` repo)** |
+| **Rung 4 — Sovereign Edge** | [Perirun (`perirun.com`)](https://perirun.com) | Air-gapped enterprise verification perimeter exposing the canonical HTTPS API inside the customer's network. | **Talk to us** |
 
 Codex: open this repo folder as the project and select Worktree from `main`. `.codex/environments/environment.toml` provides setup, cleanup, and actions; dependency installation is explicit.
 
