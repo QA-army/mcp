@@ -41,10 +41,12 @@ Read [SOUL.md](SOUL.md) and [AGENTS.md](AGENTS.md). Keep tool schemas aligned wi
 
 | Target | Surface | Role of `QA-army/mcp` | Status |
 | --- | --- | --- | --- |
-| **Rung 1–3 — QA.army Cloud** | `https://api.qa.army` ([www.qa.army](https://www.qa.army/pricing)) | Default target today (`$0` Free: **10 saved Tests + 100 one-time Runs**; paid `$39/mo` Starter, `$149/mo` Pro, `$499/mo` Dedicated). | **Available** |
+| **Rung 1–3 — QA.army Cloud** | `https://api.qa.army` ([www.qa.army](https://www.qa.army/pricing)) | Manage Tests and Runs within your Workspace allowance. | **Available** |
 | **Rung 0 — Self-Hosted MIT** | [`QA-army/qa.army`](https://github.com/QA-army/qa.army) (`localhost`) | Planned local OpenAPI target so coding agents can create Tests and inspect local `Temporal` + `e2e`/`Midscene` Runs without forwarding cloud WorkOS tokens. | **Planned (`v0.1` bootstrap)** |
 | **Standalone `$0` Device Routing** | [`QA-army/open-device-router`](https://github.com/QA-army/open-device-router) (`odr`) | `odr` owns raw browser/simulator/emulator session routing; `QA-army/mcp` owns Test, Group, PR, and Run API tools. | **Separate (`odr` repo)** |
 | **Rung 4 — Sovereign Edge** | [Perirun (`perirun.com`)](https://perirun.com) | Air-gapped enterprise verification perimeter exposing the canonical HTTPS API inside the customer's network. | **Talk to us** |
+
+Approved Cloud rollout terms are Free ($0, 10 saved Tests, 100 lifetime Cloud Runs), Hobby ($39/month or $390/year, 150 Runs/month), Startup ($149/month or $1,490/year, 500 Runs/month), and Boost ($499/month or $4,990/year, 2,000 Runs/month). Read your Workspace’s current allowance and the [Plans and Usage guide](https://docs.qa.army/account/plans-and-usage) before asking a user to start Runs. The approved wallet charges 1 Run for Web up to five minutes, 2 for Mobile and 5 for a completed opt-in Verified Fix Draft PR.
 
 Codex: open this repo folder as the project and select Worktree from `main`. `.codex/environments/environment.toml` provides setup, cleanup, and actions; dependency installation is explicit.
 
