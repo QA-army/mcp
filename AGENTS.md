@@ -1,21 +1,29 @@
-# MCP — agent integrations
+# AGENTS.md — `QA-army/mcp`
 
-**Be a doer.** Inspect, implement, test, review, merge, deploy or publish when needed, and verify the requested outcome. Fix failures and continue until delivered or concretely blocked; a plan, PR, or green build alone is not completion.
+Operating contract for coding agents and maintainers working in `QA-army/mcp` (built by [Perirun](https://perirun.com) for [QA.army](https://www.qa.army/)). Read [SOUL.md](SOUL.md) first.
 
-If an ancestor contains `.qa-army-workspace`, read its `AGENTS.md` first. Otherwise, this repo stands alone.
+## Scope and role in the stack
 
-- Own tool schemas, REST adapters, stdio transport, typed errors, and MCP docs.
-- Match supported platform/CLI capabilities. Authorization, context resolution, and execution remain server-owned; MCP stays outside the Run execution path.
-- Coordinate API/schema/tool-name changes with platform and skills. Use [README](README.md) validation; test malformed input, auth boundaries, and API failures.
-- Use a clean task branch from current main, review the diff, and pass Linux/macOS/Windows CI.
-- Preserve compatibility identifiers and unrelated work. Keep credentials/private operations out of this public repo; reserve stdout for MCP.
+`QA-army/mcp` is the standalone Model Context Protocol (`stdio`) adapter over the canonical QA.army REST/OpenAPI contract:
 
-- Require saved QA.army E2E coverage for affected customer flows across repositories. Customer-behavior changes also require relevant, nonempty, passing dynamic coverage; disabled generation, planning failure, and `NO_TESTS` do not satisfy it. For documentation/tooling-only changes, record explicit applicability and verify the affected documentation, installation, or release journey. Preserve every required CI gate; applicability must not be inferred from candidate prose or an empty suite.
-- Bind acceptance to the exact candidate revision/artifact, target, immutable Test version, and canonical Run/attempt. Inspect screenshots/results/evidence and verify cleanup; refresh acceptance when the head or receiving composition changes. Add only E2E tests going forward; maintain existing checks. Email/OTP acceptance requires safe screenshots. Missing deployment binding or evidence is a blocker, never a pass.
+1. **Thin typed adapter:** Exposes Workspaces, Projects, Test Groups, Tests, Memory clarifications, native Build reservations, PR verifications, and Run receipts to MCP hosts (Claude Code, Codex, Cursor, Windsurf). It owns zero test execution, repository credentials, or tenant authorization logic.
+2. **Byte-identical CLI auth provenance:** The modules under `src/cli-auth/` must match the exact [`QA-army/cli`](https://github.com/QA-army/cli) commit and SHA-256 digests recorded in `src/cli-auth/provenance.json` (`scripts/verify-cli-auth.mjs`). Update auth logic in `QA-army/cli` first, then sync with provenance verification.
+3. **Dual-surface direction:** Targets `https://api.qa.army` today across Cloud Free (`10` saved Tests + `100` one-time Runs) and paid Cloud tiers, with planned local OpenAPI mode for Rung 0 MIT self-hosted [`QA-army/qa.army`](https://github.com/QA-army/qa.army) and Rung 4 [Perirun](https://perirun.com) perimeters.
 
-## Direction
+## Non-negotiable engineering rules
 
-- Build a better product than [TesterArmy](https://tester.army/); read its [blog](https://tester.army/blog) for product guidance and verify ideas against customer needs.
-- Get funding through shipped value, measurable traction, and repeatable demos backed by real evidence. Never invent results.
-- QA.army is the first customer: use the same product, permissions, integrations, and release journeys customers use; turn findings into general fixes.
-- Build for SaaS, web, mobile, and desktop customers across domains. Customer URLs, IDs, selectors, and workflows belong in configuration or Tests, never product-code special cases. Do not overbuild unrequested abstractions.
+1. **Reserve `stdout` strictly for MCP JSON-RPC frames.** Never write debug output, warnings, or banners to `stdout`, and never log or persist access tokens, refresh assertions, API keys, or signed storage URLs anywhere.
+2. **Origin-bound credentials.** Native keyring and claimed WorkOS credentials may be transmitted only to the verified canonical HTTPS API origin. Never forward cloud credentials to arbitrary URLs or unauthenticated local Rung 0 servers.
+3. **No raw signed URLs or arbitrary file writes.** `runs.evidence` returns immutable metadata, SHA-256 hashes, and byte sizes only; binary artifact downloads belong to `qa-army evidence download` in `QA-army/cli`.
+4. **Preserve `403`, version checks, and human review gates.** Never switch credentials to bypass `403`, never omit `version` or `request_key` on mutations, never turn missing/stale/screenshot-free Runs into passing verdicts, and never claim merge readiness — human reviewers approve and merge pull requests.
+5. **Truthful rollout status.** Keep `DOGFOOD-PENDING`, `release validation pending`, and `planned` labels accurate in `README.md` and tool descriptions. Never commit local workstation paths, customer names, or private cloud details.
+
+## Validation before completion
+
+```sh
+npm ci
+npm run validate
+npm pack --dry-run
+```
+
+Ensure `scripts/verify-cli-auth.mjs`, TypeScript compilation, Vitest (`tests/server.test.ts`), and all three OS matrix checks (`ubuntu-24.04`, `macos-14`, `windows-2022`) pass before merging to `main`.
