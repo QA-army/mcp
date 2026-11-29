@@ -148,6 +148,12 @@ raw signed URLs or write arbitrary files. Keep any REST artifact-open capability
 out of durable logs and receipts. A missing screenshot cannot be
 substituted with a metadata-only pass.
 
+### Project Run batches
+
+`run_batches.create` accepts `project_id`, `request_key` and optionally `test_group_id`. It submits the enabled Tests in the selected Group or every enabled Test in the Project when the Group is omitted. `run_batches.get` recovers the batch with `project_id` and `batch_id`. `run_batches.cancel` accepts those IDs and a request key. `run_batches.retry` also takes the eligible `member_id`.
+
+Reuse one request key if the response to the same mutation is lost. Use a new key for a new batch or retry. The response contains frozen Test revisions, member attempts, canonical Run IDs and individual statuses. Read each Run for evidence. A completed batch can include failed Tests. Hosted batch release validation is pending.
+
 ### Explicit Group Run selection
 
 Read Group and Test metadata first, then freeze 1–20 unique enabled Tests as
