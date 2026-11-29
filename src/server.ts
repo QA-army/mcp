@@ -63,7 +63,7 @@ export interface VenkatMcpOptions {
 export function createVenkatMcpServer(options: VenkatMcpOptions) {
   const api = new VenkatApi(options.baseUrl, options.accessToken, options.request);
   const server = new McpServer(
-    { name: "venkat", version: "0.1.4" },
+    { name: "venkat", version: "0.1.5" },
     { instructions: "Manage QA.army through server-authorized REST operations. Never infer or submit Workspace scope." },
   );
   const verificationId=z.string().regex(/^prv_[a-f0-9]{32}$/),integrationId=z.string().regex(/^int_[a-f0-9]{32}$/);

@@ -141,6 +141,7 @@ describe("QA.army MCP Run parity", () => {
     await server.connect(serverTransport); await client.connect(clientTransport);
     open.push(client, server);
 
+    expect(client.getServerVersion()?.version).toBe("0.1.5");
     const listed = await client.listTools();
     expect(listed.tools.map(({ name }) => name)).toEqual([
       "run_batches.create", "run_batches.get", "run_batches.cancel", "run_batches.retry",
