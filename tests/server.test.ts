@@ -141,8 +141,10 @@ describe("QA.army MCP Run parity", () => {
     await server.connect(serverTransport); await client.connect(clientTransport);
     open.push(client, server);
 
+    expect(client.getServerVersion()?.version).toBe("0.1.5");
     const listed = await client.listTools();
     expect(listed.tools.map(({ name }) => name)).toEqual([
+      "run_batches.create", "run_batches.get", "run_batches.cancel", "run_batches.retry",
       "prs.approval_links", "prs.watch", "prs.watch_update", "prs.list", "prs.get", "prs.usage", "prs.settings", "prs.configure", "prs.cancel", "prs.rerun", "prs.promote",
       "builds.list", "builds.reserve", "builds.complete",
       "memories.questions", "memories.answer", "memories.list", "memories.graph", "memories.summary", "memories.create", "memories.update", "memories.decide", "memories.settings", "memories.import", "memories.history", "memories.clear",
