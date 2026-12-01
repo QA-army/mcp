@@ -50,6 +50,8 @@ const testFields = z.object({
   deep_thinking: z.boolean(), location_override: z.string().max(100).nullable(),
   viewport: z.object({ width: z.number().int().min(320).max(3840), height: z.number().int().min(320).max(2160) }).nullable(),
   device_name: z.string().max(100).nullable(), steps: z.array(step).min(1).max(50),
+  execution_runtime: z.enum(["e2e"]).nullable().optional()
+    .describe("Per-Test runtime for manual and scheduled Web Runs: \"e2e\" runs the saved steps with e2e (e2e.com); null restores the default. PR and deployment Runs always use the default. Omit to keep the current value."),
   journey: journeyComposition.nullable().optional(),
 });
 
