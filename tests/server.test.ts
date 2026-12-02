@@ -27,21 +27,45 @@ describe("QA.army MCP Run parity", () => {
     const result = await client.callTool({ name: "runs.create", arguments: { test_id: `tst_${"4".repeat(32)}` } });
     expect(result.isError).not.toBe(true); expect(result.structuredContent).toMatchObject({ context_schema_version });
   });
-  it("preserves ACT contracts and rejects contracts on capture and explicit Verify", async () => {
+  it("forwards canonical saved Test fields and rejects invalid steps over MCP", async () => {
     const request = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ test: { id: "saved" } })));
     const server = createVenkatMcpServer({ baseUrl: "https://api.qa.army", accessToken: "token", request });
     const client = new Client({ name: "authoring", version: "1" });
     const [a, b] = InMemoryTransport.createLinkedPair(); await server.connect(b); await client.connect(a); open.push(client, server);
     const verification = { expectation: "Yearly is selected", timeout_ms: 30000, checks: [{ query: "Selected billing period", equals: "Yearly" }] };
     const journey={schema_version:'journey-composition.v1',goal:'Test billing',sources:[{fragment_id:'frg_'+'a'.repeat(32),test_id:'tst_'+'b'.repeat(32),test_version:1,step_id:'stp_'+'c'.repeat(32),primitive:'ACT',content_sha256:'a'.repeat(64)}],steps:[{position:0,source_fragment_ids:['frg_'+'a'.repeat(32)],inferred_connection:null},{position:1,source_fragment_ids:[],inferred_connection:'Capture result'}],bindings:[],binding_checks:[],unresolved_prerequisites:[]};
-    const args = { journey, project_id: `prj_${"a".repeat(32)}`, name: "Billing", description: null, group_id: null, enabled: true, allow_web_search: false,
-      deep_thinking: false, location_override: null, viewport: null, device_name: null,
-      steps: [{ type: "act", instruction: "Click Yearly", enabled: true, verification }, { type: "screenshot", instruction: "Capture", enabled: true }] };
+    const account_id = `tac_${"d".repeat(32)}`;
+    const signup = { type: "signup", instruction: "Sign up", enabled: true, account_id,
+      onboarding: { url: "https://shop.example.test/signup", email_label: "Email", password_label: "Password", submit_label: "Sign up" } };
+    const link = { type: "verify_link", instruction: "Verify the account", enabled: true, account_id,
+      onboarding: { origin: "https://shop.example.test", path: "/verify", sender: "verify@shop.example.test",
+        subject: "Verify your account", success_text: "Account verified", mail_profile: "VERIFICATION_MARKER_V1" } };
+    const otp = { type: "verify_otp", instruction: "Verify the account", enabled: true, account_id,
+      onboarding: { url: "https://shop.example.test/verify", code_label: "Code", submit_label: "Verify", sender: "verify@shop.example.test",
+        subject: "Verification code", success_text: "Account verified", mail_profile: "QA_ARMY_COGNITO_CODE_V1" } };
+    const definition = { journey, name: "Billing", enabled: true, allow_web_search: false, deep_thinking: false,
+      ephemeral_created_resource_cleanup: true,
+      steps: [signup, link, { type: "act", instruction: "Click Yearly", enabled: true, verification },
+        { type: "screenshot", instruction: "Capture", enabled: true }] };
+    const source_test = { id: `tst_${"b".repeat(32)}`, version: 1, step_id: `stp_${"c".repeat(32)}` };
+    const args = { ...definition, project_id: `prj_${"a".repeat(32)}`, source_test };
     expect((await client.callTool({ name: "tests.create", arguments: args })).isError).not.toBe(true);
-    expect(JSON.parse(String(request.mock.calls[0]?.[1]?.body)).steps).toEqual(args.steps);
-    expect(JSON.parse(String(request.mock.calls[0]?.[1]?.body)).journey).toEqual(journey);
-    for (const type of ["assert", "screenshot"]) expect((await client.callTool({ name: "tests.create", arguments: { ...args, steps: [{ ...args.steps[0], type }] } })).isError).toBe(true);
-    expect(request).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(request.mock.calls[0]?.[1]?.body))).toEqual({ ...definition, source_test });
+    const update = { ...definition, steps: [signup, otp] };
+    expect((await client.callTool({ name: "tests.update", arguments: { ...update, test_id: source_test.id, version: 2 } })).isError).not.toBe(true);
+    expect(request.mock.calls[1]?.[1]?.headers).toMatchObject({ "if-match": "2" });
+    expect(JSON.parse(String(request.mock.calls[1]?.[1]?.body))).toEqual(update);
+    for (const step of [
+      { type: "javascript", instruction: "Run script", enabled: true },
+      { type: "assert", instruction: "Check", enabled: true, verification },
+      { type: "screenshot", instruction: "Capture", enabled: true, verification },
+      { ...signup, account_id: null },
+      { ...link, onboarding: signup.onboarding },
+    ]) {
+      expect((await client.callTool({ name: "tests.create", arguments: { ...args, steps: [step] } })).isError).toBe(true);
+    }
+    expect((await client.callTool({ name: "tests.update", arguments: { ...update, test_id: source_test.id, version: 2, source_test } })).isError).toBe(true);
+    expect(request).toHaveBeenCalledTimes(2);
   });
   it("maps PR settings with stable PUT idempotency and rejects invented authority",async()=>{
     const request=vi.fn<typeof fetch>(async()=>new Response(JSON.stringify({enabled:false}),{status:200}));
@@ -155,7 +179,7 @@ describe("QA.army MCP Run parity", () => {
     const result = await client.callTool({
       name: "runs.create", arguments: { test_id: `tst_${"4".repeat(32)}` },
     });
-    expect(result.structuredContent).toMatchObject({ status: "READY", context_schema_version: 2 });
+    expect(result.structuredContent).toMatchObject({ status: "READY", context_schema_version: 2, run_url: runObject("READY").run_url });
     const [, init] = request.mock.calls[0]!;
     expect(init?.body).toBe(JSON.stringify({ test_id: `tst_${"4".repeat(32)}` }));
     expect(JSON.stringify(result)).not.toContain("never-print-this");
@@ -176,8 +200,8 @@ describe("QA.army MCP Run parity", () => {
     const request = vi.fn<typeof fetch>(async (input) => String(input).includes("/events?")
       ? new Response(JSON.stringify({
           run: runObject("RUNNING"),
-          events: [{ sequence: 5, state: "RUNNING", occurred_at: "2026-08-19T12:00:01.000Z" }],
-          next_after: 5,
+          events: [{ sequence: 10005, state: "RUNNING", occurred_at: "2026-08-19T12:00:01.000Z" }],
+          next_after: 10005,
           terminal: false,
         }), { status: 200, headers: { "content-type": "application/json" } })
       : response(String(input).endsWith("/cancel") ? "CANCELLED" : "QUEUED", 202));
@@ -189,13 +213,13 @@ describe("QA.army MCP Run parity", () => {
 
     expect((await client.callTool({ name: "runs.start", arguments: { run_id: runId } })).structuredContent)
       .toMatchObject({ id: runId, status: "QUEUED" });
-    expect((await client.callTool({ name: "runs.watch", arguments: { run_id: runId, after_sequence: 4 } })).structuredContent)
-      .toMatchObject({ next_after: 5, terminal: false });
+    expect((await client.callTool({ name: "runs.watch", arguments: { run_id: runId, after_sequence: 10_004 } })).structuredContent)
+      .toMatchObject({ next_after: 10005, terminal: false, run: { run_url: runObject("RUNNING").run_url } });
     expect((await client.callTool({ name: "runs.cancel", arguments: { run_id: runId } })).structuredContent)
       .toMatchObject({ id: runId, status: "CANCELLED" });
     expect(request.mock.calls.map(([url]) => String(url))).toEqual([
       `https://app.example.test/v1/runs/${runId}/start`,
-      `https://app.example.test/v1/runs/${runId}/events?after=4`,
+      `https://app.example.test/v1/runs/${runId}/events?after=10004`,
       `https://app.example.test/v1/runs/${runId}/cancel`,
     ]);
     expect(request.mock.calls[0]?.[1]?.headers).toMatchObject({ "idempotency-key": expect.any(String) });
@@ -245,6 +269,7 @@ function runObject(status: string) {
   return {
     id: `run_${"1".repeat(32)}`, status, workspace_id: `wsp_${"2".repeat(32)}`,
     project_id: `prj_${"3".repeat(32)}`, test_group_id: null, test_id: `tst_${"4".repeat(32)}`,
+    run_url: `https://app.qa.army/dashboard/first/projects/prj_${"3".repeat(32)}/tests/tst_${"4".repeat(32)}/runs/run_${"1".repeat(32)}`,
     context_schema_version: 2, context_hash: `sha256:${"a".repeat(64)}`,
     resolved_at: "2026-08-19T12:00:00.000Z",
     cancellation_requested_at: null, completed_at: null, outcome_summary: null,

@@ -7,6 +7,7 @@ export interface RunReceipt {
   readonly project_id: string;
   readonly test_group_id: string | null;
   readonly test_id: string;
+  readonly run_url: string;
   readonly context_schema_version: 1 | 2 | 3 | 4 | 5;
   readonly test_version?: number | null;
   readonly journey?: Readonly<Record<string, unknown>>;
@@ -25,6 +26,7 @@ export class VenkatApi {
     private readonly request: typeof fetch = fetch,
   ) {}
   create(testId: string) { return this.call("/v1/runs", "POST", { test_id: testId }) as Promise<RunReceipt>; }
+  list(search: URLSearchParams) { return this.operation(`/v1/runs?${search}`); }
   get(runId: string) { return this.call(`/v1/runs/${encodeURIComponent(runId)}`, "GET") as Promise<RunReceipt>; }
   start(runId: string) { return this.call(`/v1/runs/${encodeURIComponent(runId)}/start`, "POST") as Promise<RunReceipt>; }
   watch(runId: string, after = 0) { return this.call(`/v1/runs/${encodeURIComponent(runId)}/events?after=${after}`, "GET") as Promise<Record<string, unknown>>; }
@@ -73,7 +75,9 @@ export class VenkatApi {
     }
     if (response.status === 204) return undefined;
     const payload = record(await response.json());
-    return /^\/v1\/runs\/run_[a-f0-9]{32}\/evidence$/.test(path) ? evidenceMetadata(payload,path.split("/")[3]!) : path.includes("/events?") ? payload
+    return /^\/v1\/runs\/run_[a-f0-9]{32}\/evidence$/.test(path) ? evidenceMetadata(payload,path.split("/")[3]!)
+      : path.startsWith("/v1/runs?") ? parseRunList(payload, new URL(url).searchParams.get("trigger"))
+      : path.includes("/events?") ? parseWatch(payload)
       : path === "/v1/runs" || path.startsWith("/v1/runs/") ? parseRun(payload.run) : payload;
   }
 }
@@ -86,13 +90,54 @@ function parseRun(value: unknown): RunReceipt {
   return {
     id: string(run.id), status: run.status, workspace_id: string(run.workspace_id),
     project_id: string(run.project_id), test_group_id: run.test_group_id === null ? null : string(run.test_group_id),
-    test_id: string(run.test_id), context_schema_version: run.context_schema_version, context_hash: hash,
+    test_id: string(run.test_id), run_url: runUrl(run),
+    context_schema_version: run.context_schema_version, context_hash: hash,
     ...(run.test_version !== undefined ? {test_version: frozenTestVersion(run.test_version)} : {}),
     ...(run.journey ? {journey:record(run.journey)} : {}),
     resolved_at: string(run.resolved_at),
     cancellation_requested_at: nullableString(run.cancellation_requested_at),
     completed_at: nullableString(run.completed_at), outcome_summary: nullableString(run.outcome_summary),
   };
+}
+
+function runUrl(run: Readonly<Record<string, unknown>>): string {
+  const result = string(run.run_url);
+  const url = new URL(result);
+  const expectedSuffix = `/projects/${string(run.project_id)}/tests/${string(run.test_id)}/runs/${string(run.id)}`;
+  if (url.origin !== "https://app.qa.army" || url.username || url.password || url.search || url.hash
+    || !/^\/dashboard\/[^/]+\/projects\//.test(url.pathname) || !url.pathname.endsWith(expectedSuffix)) {
+    throw new Error("QA.army returned an invalid Run URL");
+  }
+  return result;
+}
+
+function parseRunList(payload: Record<string, unknown>, trigger: string | null) {
+  if (!Array.isArray(payload.runs) || (payload.next_before !== null && typeof payload.next_before !== "string")) {
+    throw new Error("QA.army returned an invalid Run list");
+  }
+  const runs = payload.runs.map(value => {
+    const run = record(value);
+    if (trigger !== null && run.trigger !== trigger) {
+      throw new Error("QA.army returned Run evidence that does not match the requested trigger");
+    }
+    return { ...run, ...parseRun(run) };
+  });
+  return { ...payload, runs };
+}
+
+function parseWatch(payload: Record<string, unknown>) {
+  if (!Array.isArray(payload.events) || typeof payload.terminal !== "boolean" || !Number.isInteger(payload.next_after)) {
+    throw new Error("QA.army returned an invalid Run event page");
+  }
+  const run = record(payload.run);
+  const events = payload.events.map(value => {
+    const event = record(value);
+    if (!Number.isInteger(event.sequence) || typeof event.state !== "string" || typeof event.occurred_at !== "string") {
+      throw new Error("QA.army returned an invalid Run event");
+    }
+    return event;
+  });
+  return { ...payload, run: { ...run, ...parseRun(run) }, events };
 }
 function isStatus(value: unknown): value is RunStatus { return typeof value === "string" && ["READY", "QUEUED", "PROVISIONING", "RUNNING", "PASSED", "FAILED", "ERROR", "CANCELLED"].includes(value); }
 function nullableString(value: unknown): string | null { return value === null || value === undefined ? null : string(value); }
