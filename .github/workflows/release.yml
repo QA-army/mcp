@@ -1,0 +1,42 @@
+name: Publish MCP to npm
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha256:
+        description: SHA-256 of the reviewed npm archive
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: github.repository == 'QA-army/mcp' && github.ref == 'refs/heads/main'
+    environment: npm-release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24
+      - name: Download the archive from the successful main validation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA256: ${{ inputs.sha256 }}
+        run: |
+          [[ "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          run_id=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow validate.yml --branch main \
+            --commit "$GITHUB_SHA" --event push --limit 1 --json databaseId,conclusion \
+            --jq '.[0] | select(.conclusion == "success") | .databaseId')
+          [[ "$run_id" =~ ^[0-9]+$ ]]
+          gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name npm-package
+          archives=(qa-army-mcp-*.tgz)
+          [[ ${#archives[@]} -eq 1 ]]
+          printf '%s  %s\n' "$EXPECTED_SHA256" "${archives[0]}" | sha256sum --check
+      - name: Publish the verified archive with OIDC
+        run: npm publish --registry=https://registry.npmjs.org --access public --provenance --ignore-scripts qa-army-mcp-*.tgz
