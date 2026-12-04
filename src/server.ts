@@ -3,6 +3,7 @@ import type { ApiAccessTokenProvider } from "./cli-auth/agent-access-token.js";
 import { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import { journeyComposition } from "./journey.js";
+import { saveTestFields, sourceTest } from "./save-test.js";
 import { runGroup } from "./group-run.js";
 import { VenkatApi, ApiError } from "./api.js";
 
@@ -16,10 +17,18 @@ const genericOutput = z.looseObject({});
 const receipt = z.object({
   id: z.string(), status: z.enum(["READY", "QUEUED", "PROVISIONING", "RUNNING", "PASSED", "FAILED", "ERROR", "CANCELLED"]), workspace_id: z.string(), project_id: z.string(),
   test_group_id: z.string().nullable(), test_id: z.string(), context_schema_version: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5)]),
+  run_url: z.url().describe("Server-owned URL for this exact Run."),
   journey: journeyComposition.optional(),
   test_version: z.number().int().positive().nullable().optional(),
   context_hash: z.string(), resolved_at: z.string(), cancellation_requested_at: z.string().nullable(),
   completed_at: z.string().nullable(), outcome_summary: z.string().nullable(),
+});
+const runList = z.looseObject({ runs: z.array(z.looseObject(receipt.shape)), next_before: z.string().nullable() });
+const runWatch = z.looseObject({
+  run: z.looseObject(receipt.shape),
+  events: z.array(z.looseObject({ sequence: z.number().int(), state: z.string(), occurred_at: z.string() })),
+  next_after: z.number().int(),
+  terminal: z.boolean(),
 });
 const workspaceCreate = z.object({
   display_name: z.string().min(1).max(80), name: z.string().min(1).max(80),
@@ -34,26 +43,6 @@ const projectCreate = z.discriminatedUnion("type", [
   z.object({ workspace_id: workspaceId, name: z.string().min(1).max(100), description: z.string().max(1000).nullable().optional(), type: z.literal("mobile"), target: z.object({ app_name: z.string().min(1).max(100), binary_filename: z.string().max(255).nullable().optional() }) }),
 ]);
 const groupFields = z.object({ name: z.string().min(1).max(100), description: z.string().max(1000).nullable() });
-const actVerification = z.strictObject({
-  expectation: z.string().trim().min(1).max(1000),
-  timeout_ms: z.number().int().min(1000).max(120000).optional(),
-  checks: z.array(z.strictObject({ query: z.string().trim().min(1).max(500), equals: z.union([z.string().max(500), z.number(), z.boolean()]) })).max(8).optional(),
-}).describe("ACT's expected product outcome. Omit to infer and freeze it before execution. Dispatch alone cannot pass ACT.");
-const step = z.object({
-  type: z.enum(["act", "assert", "login", "files", "screenshot", "javascript", "microphone"]),
-  instruction: z.string().min(1).max(10_000), enabled: z.boolean(),
-  verification: actVerification.optional(),
-  account_id: z.string().regex(/^tac_[a-f0-9]{32}$/).nullable().optional(),
-}).refine(s => !s.verification || s.type === "act", "Only ACT accepts verification; explicit Verify and Screenshot remain separate steps");
-const testFields = z.object({
-  name: z.string().min(1).max(100), description: z.string().max(1000).nullable(),
-  group_id: groupId.nullable(), enabled: z.boolean(), allow_web_search: z.boolean(),
-  deep_thinking: z.boolean(), location_override: z.string().max(100).nullable(),
-  viewport: z.object({ width: z.number().int().min(320).max(3840), height: z.number().int().min(320).max(2160) }).nullable(),
-  device_name: z.string().max(100).nullable(), steps: z.array(step).min(1).max(50),
-  journey: journeyComposition.nullable().optional(),
-});
-
 export interface VenkatMcpOptions {
   readonly baseUrl: string;
   readonly accessToken: string | ApiAccessTokenProvider;
@@ -179,7 +168,7 @@ export function createVenkatMcpServer(options: VenkatMcpOptions) {
   }, async ({ project_id }) => result(() => api.operation(`/v1/projects/${encodeURIComponent(project_id)}/tests`)));
   server.registerTool("tests.create", {
     description: "Create a durable Test and ordered steps in one authorized Project.",
-    inputSchema: testFields.extend({ project_id: projectId }), outputSchema: genericOutput, annotations: mutate,
+    inputSchema: saveTestFields.extend({ project_id: projectId, source_test: sourceTest.optional() }), outputSchema: genericOutput, annotations: mutate,
   }, async ({ project_id, ...body }) => result(() => api.operation(`/v1/projects/${encodeURIComponent(project_id)}/tests`, "POST", body)));
   server.registerTool("tests.get", {
     description: "Get one authorized Test with ordered steps.",
@@ -187,7 +176,7 @@ export function createVenkatMcpServer(options: VenkatMcpOptions) {
   }, async ({ test_id }) => result(() => api.operation(`/v1/tests/${encodeURIComponent(test_id)}`)));
   server.registerTool("tests.update", {
     description: "Replace one Test specification with optimistic version checking.",
-    inputSchema: testFields.extend({ test_id: testId, version }), outputSchema: genericOutput, annotations: mutate,
+    inputSchema: saveTestFields.extend({ test_id: testId, version }), outputSchema: genericOutput, annotations: mutate,
   }, async ({ test_id, version: current, ...body }) => result(() => api.operation(`/v1/tests/${encodeURIComponent(test_id)}`, "PUT", body, current)));
   server.registerTool("tests.archive", {
     description: "Archive one Test with optimistic version checking.",
@@ -202,18 +191,13 @@ export function createVenkatMcpServer(options: VenkatMcpOptions) {
       limit: z.number().int().min(1).max(50).default(20),
       trigger: z.enum(["manual", "deploy"]).optional(),
     }),
-    outputSchema: genericOutput,
+    outputSchema: runList,
     annotations: readOnly,
-  }, async ({ test_id, before, limit, trigger }) => result(async () => {
+  }, async ({ test_id, before, limit, trigger }) => result(() => {
     const search = new URLSearchParams({ test_id, limit: String(limit) });
     if (before !== undefined) search.set("before", before);
     if (trigger !== undefined) search.set("trigger", trigger);
-    const page = await api.operation(`/v1/runs?${search.toString()}`);
-    if (trigger !== undefined && (!Array.isArray(page.runs) || page.runs.some((run: unknown) =>
-      !run || typeof run !== "object" || !("trigger" in run) || run.trigger !== trigger))) {
-      throw new Error("QA.army returned Run evidence that does not match the requested trigger");
-    }
-    return page;
+    return api.list(search);
   }));
   server.registerTool(
     "runs.create",
@@ -242,8 +226,8 @@ export function createVenkatMcpServer(options: VenkatMcpOptions) {
   }, async ({ run_id }) => result(() => api.start(run_id)));
   server.registerTool("runs.watch", {
     description: "Read normalized lifecycle events for one authorized Run after a cursor.",
-    inputSchema: z.object({ run_id: runId, after_sequence: z.number().int().min(0).max(10000).optional() }),
-    outputSchema: genericOutput, annotations: readOnly,
+    inputSchema: z.object({ run_id: runId, after_sequence: z.number().int().min(0).max(1_000_000_000).optional() }),
+    outputSchema: runWatch, annotations: readOnly,
   }, async ({ run_id, after_sequence }) => result(() => api.watch(run_id, after_sequence)));
   server.registerTool("runs.evidence", {
     description: "List finalized evidence metadata for an authorized terminal Run. Returns stable IDs, hashes and sizes, never signed access URLs. An empty catalog does not establish a pass.",

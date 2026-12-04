@@ -25,7 +25,8 @@ Example MCP client configuration (`stdio`), reusing the native credential regist
 }
 ```
 
-The API defaults to `https://api.qa.army`; optional `VENKAT_API_URL` must be HTTPS.
+The API defaults to `https://api.qa.army`. Set `QA_ARMY_API_URL` to an HTTPS
+origin or its `/v1` path. The older `VENKAT_API_URL` spelling is a fallback.
 Credential precedence matches CLI: `QA_ARMY_API_KEY`, then
 `QA_ARMY_ACCESS_TOKEN` / `VENKAT_ACCESS_TOKEN`, then an existing native profile
 key, then the native claimed WorkOS identity. Register once with
@@ -50,7 +51,7 @@ Codex: open this repo folder as the project and select Worktree from `main`. `.c
 
 ## Run evidence history
 
-Use `runs.list({ test_id: "tst_...", trigger: "manual" })` for manual Run evidence and `trigger: "deploy"` for deployment/PR evidence. Omit `trigger` for all Runs. Pass the returned `next_before` as `before` and preserve `trigger` when paging; `limit` accepts 1–50 (default 20). The server applies the filter before pagination and retains Workspace authorization. A filtered response with a missing or different Run trigger is rejected, including during a backend rollout. Filtering reads evidence; it never changes Run outcomes or establishes a passing PR check.
+Use `runs.list({ test_id: "tst_...", trigger: "manual" })` for manual Run evidence and `trigger: "deploy"` for deployment/PR evidence. Omit `trigger` for all Runs. Pass the returned `next_before` as `before` and preserve `trigger` when paging; `limit` accepts 1–50 (default 20). The server applies the filter before pagination and retains Workspace authorization. A filtered response with a missing or different Run trigger is rejected, including during a backend rollout. Use the returned server-owned `run_url` to open an individual Run. Read lifecycle events with `runs.watch` and pass its `next_after` as the next `after_sequence`.
 
 ## PR review links with QA.army evidence (release validation pending)
 
@@ -142,6 +143,13 @@ metadata. Stale versions are rejected. A Test belongs to one Group; `null`
 selects its Project's Default group. There is no separate membership collection. `groups.run` uses the ordinary
 create/start lifecycle with the explicit selection contract below.
 
+`tests.create` and `tests.update` accept the canonical `SaveTestRequest`.
+Use an assigned Test Account for enabled protected steps and the typed
+`onboarding` object for `signup`, `verify_otp` and `verify_link`. Omit
+optional nullable Test settings when appropriate, and preserve configured
+native targets and cleanup settings when editing. The optional `source_test`
+precondition applies to Test creation.
+
 `runs.evidence` returns finalized IDs, hashes and sizes, not signed URLs.
 For artifact bytes use the CLI `evidence download` command. MCP does not return
 raw signed URLs or write arbitrary files. Keep any REST artifact-open capability
@@ -171,8 +179,8 @@ receipts and explicitly cancel any remaining unused READY Runs. Never replace th
 
 ## Shared agent authentication source
 
-The five modules under `src/cli-auth` are byte-identical to the CLI revision
-in `src/cli-auth/provenance.json`. The offline build checks their recorded
+The five modules under `src/cli-auth` are byte-identical to the CLI 0.2.12
+release revision in `src/cli-auth/provenance.json`. The offline build checks their recorded
 SHA-256 hashes. Refresh/exchange concurrency and keyring behavior are maintained
 in CLI first, then copied with a new exact revision; MCP has no separate auth
 protocol or credential store.
