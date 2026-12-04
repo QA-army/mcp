@@ -18,8 +18,8 @@ Example MCP client configuration (`stdio`), reusing the native credential regist
 {
   "mcpServers": {
     "qa-army": {
-      "command": "node",
-      "args": ["/path/to/mcp/dist/src/index.js"]
+      "command": "npx",
+      "args": ["--yes", "@qa-army/mcp"]
     }
   }
 }

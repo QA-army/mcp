@@ -28,3 +28,16 @@ jobs:
       - run: npm ci
       - run: npm run validate
       - run: npm pack --dry-run
+      - name: Test the npm archive with a clean stdio client
+        if: runner.os == 'Linux'
+        run: |
+          archive=$(npm pack --ignore-scripts --silent)
+          node scripts/check-package.mjs "$archive"
+          sha256sum "$archive"
+      - name: Save the verified npm archive
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: npm-package
+          path: qa-army-mcp-*.tgz
+          if-no-files-found: error
