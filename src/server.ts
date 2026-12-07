@@ -3,6 +3,7 @@ import type { ApiAccessTokenProvider } from "./cli-auth/agent-access-token.js";
 import { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import { journeyComposition } from "./journey.js";
+import { projectRunBatch } from "./run-batch.js";
 import { runGroup } from "./group-run.js";
 import { VenkatApi, ApiError } from "./api.js";
 
@@ -70,6 +71,43 @@ export function createVenkatMcpServer(options: VenkatMcpOptions) {
   );
   const verificationId=z.string().regex(/^prv_[a-f0-9]{32}$/),integrationId=z.string().regex(/^int_[a-f0-9]{32}$/);
   const requestKey=z.string().regex(/^[A-Za-z0-9_.:-]{8,128}$/).describe("Reuse this key only when retrying the same request after an uncertain response.");
+  const batchId = z.string().regex(/^bat_[a-f0-9]{32}$/);
+  const memberId = z.string().regex(/^btm_[a-f0-9]{32}$/);
+  const batchScope = z.strictObject({ project_id: projectId, batch_id: batchId });
+  const batchOutput = z.object({ batch: z.object({
+    id: batchId, workspace_id: workspaceId, project_id: projectId, test_group_id: groupId.nullable(),
+    status: z.enum(["PENDING", "RUNNING", "COMPLETED", "CANCELLED"]), created_at: z.string(),
+    cancellation_requested_at: z.string().nullable(),
+    members: z.array(z.object({
+      id: memberId, test_id: testId, test_version: version, test_name: z.string(), test_group_id: groupId.nullable(),
+      attempt_number: version, retry_of_member_id: memberId.nullable(), run_id: runId.nullable(),
+      admission_status: z.enum(["PENDING", "ADMITTED", "REJECTED", "CANCELLED"]),
+      queue_state: z.enum(["WAITING", "DISPATCH_PENDING", "CLAIMED", "TERMINAL"]).nullable(),
+      ledger_state: z.enum(["RESERVED", "CONSUMED", "RELEASED"]).nullable(),
+      run_status: receipt.shape.status.nullable(), reason: z.string().nullable(),
+    })),
+  }) });
+  server.registerTool("run_batches.create", {
+    description: "Start all enabled saved Tests in a Project or selected Test Group. The server freezes their revisions. This action may consume Runs. Reuse the request key only for the same selection and intent.",
+    inputSchema: z.strictObject({ project_id: projectId, test_group_id: groupId.optional(), request_key: requestKey }),
+    outputSchema: batchOutput, annotations: mutate,
+  }, async ({project_id, test_group_id, request_key}) => result(() => projectRunBatch(api,
+    { action: "create", projectId: project_id, key: request_key, ...(test_group_id ? { groupId: test_group_id } : {}) })));
+  server.registerTool("run_batches.get", {
+    description: "Recover the same batch, member attempts, Run IDs and their current verdicts. A completed batch may contain failures.",
+    inputSchema: batchScope, outputSchema: batchOutput, annotations: readOnly,
+  }, async ({project_id, batch_id}) => result(() => projectRunBatch(api,
+    { action: "get", projectId: project_id, batchId: batch_id })));
+  server.registerTool("run_batches.cancel", {
+    description: "Request cancellation for the batch and keep all member outcomes and evidence.",
+    inputSchema: batchScope.extend({ request_key: requestKey }), outputSchema: batchOutput, annotations: mutate,
+  }, async ({project_id, batch_id, request_key}) => result(() => projectRunBatch(api,
+    { action: "cancel", projectId: project_id, batchId: batch_id, key: request_key })));
+  server.registerTool("run_batches.retry", {
+    description: "Request a new attempt for one eligible member. This may consume a Run. The original attempt and its evidence remain available.",
+    inputSchema: batchScope.extend({ member_id: memberId, request_key: requestKey }), outputSchema: batchOutput, annotations: mutate,
+  }, async ({project_id, batch_id, member_id, request_key}) => result(() => projectRunBatch(api,
+    { action: "retry", projectId: project_id, batchId: batch_id, memberId: member_id, key: request_key })));
   server.registerTool("prs.approval_links", {
     description: "Read PR review links with QA.army evidence for one authorized Project. Covers only QA-observed PRs, not all assigned reviews. Preserve server freshness, evidence status, reasons and truncation; a link or historical pass does not establish approval or merge readiness. Does not approve, merge or start Runs.",
     inputSchema: z.strictObject({project_id:projectId}), outputSchema:genericOutput, annotations:readOnly,
