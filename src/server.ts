@@ -259,8 +259,8 @@ export function createVenkatMcpServer(options: VenkatMcpOptions) {
         uri: FREE_TIER_CARD_URI,
         mimeType: MCP_APP_MIME_TYPE,
         text: renderMcpAppCardHtml({
-          title: "QA.army Free Tier (10 Tests · 100 Cloud Runs / month)",
-          body: "Execute Web and Mobile Runs on QA.army-managed infrastructure with zero BYOK keys required on Day 1. Unified meter: 1 Web Run, 2 Mobile Runs, 5 Verified Fix Draft PR.",
+          title: "QA.army Free Tier (10 Tests · 100 One-Time Cloud Runs)",
+          body: "Execute Web and Mobile Runs on QA.army-managed infrastructure (10 saved Tests, 100 one-time Cloud Runs, 2 concurrent). Subsequent free runs are supported via connected provider accounts, or upgrade to Hobby ($39/mo, 150 Runs/mo), Startup ($149/mo, 750 Runs/mo), or Boost ($499/mo, 3,000 Runs/mo).",
           ctaLabel: "Open Workspace",
           ctaHref: "https://app.qa.army/dashboard",
         }),
@@ -303,7 +303,7 @@ export function createVenkatMcpServer(options: VenkatMcpOptions) {
   );
 
   server.registerTool("billing.free_tier_check", {
-    description: "Check remaining Free Tier allowance (10 saved Tests, 100 Cloud Runs/mo, 2 concurrent, 1/2/5 Run meter) and return an interactive MCP App card.",
+    description: "Check remaining Free Tier allowance (10 saved Tests, 100 one-time Cloud Runs, 2 concurrent; subsequent free runs via connected provider accounts) and Hobby/Startup/Boost plans as an interactive MCP App card.",
     inputSchema: z.strictObject({ workspace_id: workspaceId }),
     outputSchema: genericOutput,
     annotations: readOnly,

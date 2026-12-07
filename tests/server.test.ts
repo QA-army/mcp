@@ -278,7 +278,22 @@ describe("QA.army MCP Run parity", () => {
       schema_version: "qa.mcp-app-card.v1",
       card_type: "free_tier_status",
       resource_uri: "ui://qa-army/cards/free-tier",
-      metadata: { runs_remaining: 94 },
+      metadata: {
+        runs_remaining: 94,
+        free_tier_allowance: {
+          savedTestsLimit: 10,
+          includedRunsLimit: 100,
+          runAllowanceType: "one-time",
+          renewsMonthly: false,
+          maxConcurrentRuns: 2,
+          subsequentFreeRunsViaConnectedProviders: true,
+          paidPlans: [
+            { plan: "Hobby", priceUsdMonth: 39, runsPerMonth: 150 },
+            { plan: "Startup", priceUsdMonth: 149, runsPerMonth: 750 },
+            { plan: "Boost", priceUsdMonth: 499, runsPerMonth: 3_000 },
+          ],
+        },
+      },
     });
 
     const claimOk = await client.callTool({

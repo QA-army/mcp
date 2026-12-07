@@ -8,15 +8,23 @@ export const FREE_TIER_ALLOWANCE = Object.freeze({
   plan: "Free",
   priceUsdMonth: 0,
   savedTestsLimit: 10,
-  monthlyRunsLimit: 100,
+  includedRunsLimit: 100,
+  runAllowanceType: "one-time" as const,
+  renewsMonthly: false,
   maxConcurrentRuns: 2,
-  maxFixDraftPrsPerMonth: 3,
+  maxFixDraftPrs: 3,
+  subsequentFreeRunsViaConnectedProviders: true,
   runMeter: {
     webRun: 1,
     mobileRun: 2,
     verifiedFixDraftPr: 5,
   },
   byokRequiredOnFree: false,
+  paidPlans: [
+    { plan: "Hobby", priceUsdMonth: 39, runsPerMonth: 150 },
+    { plan: "Startup", priceUsdMonth: 149, runsPerMonth: 750 },
+    { plan: "Boost", priceUsdMonth: 499, runsPerMonth: 3_000 },
+  ],
 });
 
 export interface McpAppCardPayload {
@@ -36,7 +44,7 @@ export function buildFreeTierCard(
   const usage = (dashboard.usage && typeof dashboard.usage === "object"
     ? dashboard.usage
     : {}) as Readonly<Record<string, unknown>>;
-  const remaining = typeof usage.runs_remaining === "number" ? usage.runs_remaining : FREE_TIER_ALLOWANCE.monthlyRunsLimit;
+  const remaining = typeof usage.runs_remaining === "number" ? usage.runs_remaining : FREE_TIER_ALLOWANCE.includedRunsLimit;
   const planName = typeof usage.plan_name === "string" ? usage.plan_name : "Free";
   const slug =
     dashboard.workspace && typeof dashboard.workspace === "object" && typeof (dashboard.workspace as Record<string, unknown>).slug === "string"
@@ -48,10 +56,10 @@ export function buildFreeTierCard(
     card_type: "free_tier_status",
     resource_uri: FREE_TIER_CARD_URI,
     title: `${planName} Tier Allowance`,
-    summary: `${remaining} Cloud Runs remaining (10 saved Tests, 2 concurrent Runs, zero BYOK required on Day 1).`,
+    summary: `${remaining} of 100 one-time Cloud Runs remaining (10 saved Tests, 2 concurrent Runs). Subsequent free runs supported via connected provider accounts, or upgrade to Hobby ($39/mo · 150 Runs/mo), Startup ($149/mo · 750 Runs/mo), or Boost ($499/mo · 3,000 Runs/mo).`,
     actions: [
       { label: "Open Workspace", url: `https://app.qa.army/dashboard/${encodeURIComponent(slug)}/projects`, kind: "primary" },
-      { label: "Connect Optional BYOK", url: `https://app.qa.army/dashboard/${encodeURIComponent(slug)}/integrations`, kind: "secondary" },
+      { label: "Connect Provider Accounts", url: `https://app.qa.army/dashboard/${encodeURIComponent(slug)}/integrations`, kind: "secondary" },
     ],
     metadata: {
       workspace_id: workspaceId,
