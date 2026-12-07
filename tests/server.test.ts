@@ -175,6 +175,7 @@ describe("QA.army MCP Run parity", () => {
       "groups.run", "groups.list", "groups.create", "groups.get", "groups.update",
       "tests.list", "tests.create", "tests.get", "tests.update", "tests.archive",
       "runs.list", "runs.create", "runs.get", "runs.start", "runs.watch", "runs.evidence", "runs.cancel",
+      "billing.free_tier_check", "auth.claim_card", "integrations.connect_card",
     ]);
     const result = await client.callTool({
       name: "runs.create", arguments: { test_id: `tst_${"4".repeat(32)}` },
@@ -256,6 +257,65 @@ describe("QA.army MCP Run parity", () => {
     open.push(client, server);
     const result = await client.callTool({ name: "runs.create", arguments: { test_id: "foreign" } });
     expect(result.isError).toBe(true); expect(request).not.toHaveBeenCalled();
+  });
+
+  it("exposes Manufact / mcp-use free-tier check, 1-click claim card, and Integrations connect MCP App cards", async () => {
+    const workspace = `wsp_${"2".repeat(32)}`;
+    const project = `prj_${"3".repeat(32)}`;
+    const request = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({
+      workspace: { id: workspace, slug: "acme", name: "Acme", role: "owner" },
+      usage: { usage_status: "AUTHORITATIVE", plan_name: "Free", included_runs: 100, runs_consumed: 6, runs_reserved: 0, runs_remaining: 94, resets_at: null },
+    }), { status: 200, headers: { "content-type": "application/json" } }));
+    const server = createVenkatMcpServer({ baseUrl: "https://api.qa.army", accessToken: "token", request });
+    const client = new Client({ name: "venkat-test", version: "1.0.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport); await client.connect(clientTransport);
+    open.push(client, server);
+
+    const freeTier = await client.callTool({ name: "billing.free_tier_check", arguments: { workspace_id: workspace } });
+    expect(freeTier.isError).not.toBe(true);
+    expect(freeTier.structuredContent).toMatchObject({
+      schema_version: "qa.mcp-app-card.v1",
+      card_type: "free_tier_status",
+      resource_uri: "ui://qa-army/cards/free-tier",
+      metadata: { runs_remaining: 94 },
+    });
+
+    const claimOk = await client.callTool({
+      name: "auth.claim_card",
+      arguments: { claim_url: "https://app.qa.army/auth/agent/claim?attempt=abc", user_code: "BCDF-GHJK" },
+    });
+    expect(claimOk.isError).not.toBe(true);
+    expect(claimOk.structuredContent).toMatchObject({
+      card_type: "agent_claim",
+      resource_uri: "ui://qa-army/cards/claim",
+    });
+
+    const claimBad = await client.callTool({
+      name: "auth.claim_card",
+      arguments: { claim_url: "https://evil.example/auth/agent/claim", user_code: "BCDF-GHJK" },
+    });
+    expect(claimBad.isError).toBe(true);
+
+    const connectCard = await client.callTool({
+      name: "integrations.connect_card",
+      arguments: { project_id: project, workspace_slug: "acme", provider: "hyperbrowser" },
+    });
+    expect(connectCard.isError).not.toBe(true);
+    expect(connectCard.structuredContent).toMatchObject({
+      card_type: "integrations_connect",
+      metadata: { recording_paused_on_human_connect: true, kms_encrypted_vault: true },
+    });
+
+    const { resources } = await client.listResources();
+    expect(resources.map((r) => r.uri)).toEqual(expect.arrayContaining([
+      "ui://qa-army/cards/free-tier",
+      "ui://qa-army/cards/claim",
+      "ui://qa-army/cards/integrations-connect",
+    ]));
+    const htmlCard = await client.readResource({ uri: "ui://qa-army/cards/free-tier" });
+    expect(htmlCard.contents[0]).toMatchObject({ mimeType: "text/html;profile=mcp-app" });
+    expect((htmlCard.contents[0] as { text: string }).text).toContain("border-radius: 0");
   });
 });
 

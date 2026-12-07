@@ -5,6 +5,16 @@ import * as z from "zod/v4";
 import { journeyComposition } from "./journey.js";
 import { saveTestFields, sourceTest } from "./save-test.js";
 import { runGroup } from "./group-run.js";
+import {
+  CLAIM_CARD_URI,
+  FREE_TIER_CARD_URI,
+  INTEGRATIONS_CONNECT_CARD_URI,
+  MCP_APP_MIME_TYPE,
+  buildClaimCard,
+  buildFreeTierCard,
+  buildIntegrationsConnectCard,
+  renderMcpAppCardHtml,
+} from "./mcp-app-cards.js";
 import { VenkatApi, ApiError } from "./api.js";
 
 const workspaceId = z.string().regex(/^wsp_[a-f0-9]{32}$/);
@@ -238,6 +248,103 @@ export function createVenkatMcpServer(options: VenkatMcpOptions) {
     inputSchema: z.object({ run_id: runId }), outputSchema: receipt,
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
   }, async ({ run_id }) => result(() => api.cancel(run_id)));
+
+  // Manufact / mcp-use MCP App cards (P1): free-tier check + 1-click claim & Integrations connect cards
+  server.registerResource(
+    "qa-army-free-tier-card",
+    FREE_TIER_CARD_URI,
+    { title: "QA.army Free Tier Allowance Card", mimeType: MCP_APP_MIME_TYPE },
+    async () => ({
+      contents: [{
+        uri: FREE_TIER_CARD_URI,
+        mimeType: MCP_APP_MIME_TYPE,
+        text: renderMcpAppCardHtml({
+          title: "QA.army Free Tier (10 Tests · 100 Cloud Runs / month)",
+          body: "Execute Web and Mobile Runs on QA.army-managed infrastructure with zero BYOK keys required on Day 1. Unified meter: 1 Web Run, 2 Mobile Runs, 5 Verified Fix Draft PR.",
+          ctaLabel: "Open Workspace",
+          ctaHref: "https://app.qa.army/dashboard",
+        }),
+      }],
+    }),
+  );
+  server.registerResource(
+    "qa-army-claim-card",
+    CLAIM_CARD_URI,
+    { title: "QA.army 1-Click Agent Claim Card", mimeType: MCP_APP_MIME_TYPE },
+    async () => ({
+      contents: [{
+        uri: CLAIM_CARD_URI,
+        mimeType: MCP_APP_MIME_TYPE,
+        text: renderMcpAppCardHtml({
+          title: "1-Click QA.army Agent Claim",
+          body: "Open the claim URL on app.qa.army to approve this coding agent session and bind it to your Workspace.",
+          ctaLabel: "Approve Agent Claim",
+          ctaHref: "https://app.qa.army/auth/agent/claim",
+        }),
+      }],
+    }),
+  );
+  server.registerResource(
+    "qa-army-integrations-connect-card",
+    INTEGRATIONS_CONNECT_CARD_URI,
+    { title: "QA.army Optional BYOK & Integrations Card", mimeType: MCP_APP_MIME_TYPE },
+    async () => ({
+      contents: [{
+        uri: INTEGRATIONS_CONNECT_CARD_URI,
+        mimeType: MCP_APP_MIME_TYPE,
+        text: renderMcpAppCardHtml({
+          title: "Connect Integrations & Optional BYOK",
+          body: "Connect GitHub, Vercel, or optional BYOK keys in your Project Integrations tab. Screen and network recording pause automatically while entering secrets.",
+          ctaLabel: "Open Integrations",
+          ctaHref: "https://app.qa.army/dashboard",
+        }),
+      }],
+    }),
+  );
+
+  server.registerTool("billing.free_tier_check", {
+    description: "Check remaining Free Tier allowance (10 saved Tests, 100 Cloud Runs/mo, 2 concurrent, 1/2/5 Run meter) and return an interactive MCP App card.",
+    inputSchema: z.strictObject({ workspace_id: workspaceId }),
+    outputSchema: genericOutput,
+    annotations: readOnly,
+    _meta: { ui: { resourceUri: FREE_TIER_CARD_URI } },
+  }, async ({ workspace_id }) => result(async () => {
+    const dashboard = await api.operation(`/v1/workspaces/${encodeURIComponent(workspace_id)}`);
+    return buildFreeTierCard(workspace_id, dashboard);
+  }));
+
+  server.registerTool("auth.claim_card", {
+    description: "Render a 1-click claim MCP App card for an https://app.qa.army/auth/agent/claim URL and user verification code.",
+    inputSchema: z.strictObject({
+      claim_url: z.url(),
+      user_code: z.string().min(4).max(32),
+      expires_at: z.string().optional(),
+    }),
+    outputSchema: genericOutput,
+    annotations: readOnly,
+    _meta: { ui: { resourceUri: CLAIM_CARD_URI } },
+  }, async ({ claim_url, user_code, expires_at }) => result(async () =>
+    buildClaimCard({ claimUrl: claim_url, userCode: user_code, ...(expires_at ? { expiresAt: expires_at } : {}) }),
+  ));
+
+  server.registerTool("integrations.connect_card", {
+    description: "Render a 1-click Integrations & optional BYOK connect MCP App card with secret-free Live View guarantees.",
+    inputSchema: z.strictObject({
+      project_id: projectId,
+      workspace_slug: z.string().min(1).max(80).optional(),
+      provider: z.string().min(1).max(60).optional(),
+    }),
+    outputSchema: genericOutput,
+    annotations: readOnly,
+    _meta: { ui: { resourceUri: INTEGRATIONS_CONNECT_CARD_URI } },
+  }, async ({ project_id, workspace_slug, provider }) => result(async () =>
+    buildIntegrationsConnectCard({
+      projectId: project_id,
+      ...(workspace_slug ? { workspaceSlug: workspace_slug } : {}),
+      ...(provider ? { provider } : {}),
+    }),
+  ));
+
   return server;
 }
 
