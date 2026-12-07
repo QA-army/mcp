@@ -345,6 +345,36 @@ export function createVenkatMcpServer(options: VenkatMcpOptions) {
     }),
   ));
 
+  const personaId = z.string().regex(/^per_[a-f0-9]{32}$/);
+  server.registerTool("signals.send", {
+    description: "Send a natural-language production error, telemetry anomaly, or alert signal into ScoutCoordinatorWorkflow -> RunScoutWorkflow for autonomous reproduction.",
+    inputSchema: z.strictObject({
+      project_id: projectId,
+      message: z.string().min(1).max(4000),
+      persona_id: personaId.optional(),
+      source: z.string().min(1).max(120).optional(),
+      request_key: requestKey.optional(),
+    }),
+    outputSchema: genericOutput,
+    annotations: mutate,
+  }, async ({ project_id, message, persona_id, source, request_key }) => result(() => api.operation(
+    `/v1/projects/${encodeURIComponent(project_id)}/signals`,
+    "POST",
+    {
+      message,
+      ...(persona_id ? { persona_id } : {}),
+      ...(source ? { source } : {}),
+    },
+    undefined,
+    request_key,
+  )));
+  server.registerTool("signals.list", {
+    description: "List live QA signals submitted for an authorized Project.",
+    inputSchema: z.strictObject({ project_id: projectId }),
+    outputSchema: genericOutput,
+    annotations: readOnly,
+  }, async ({ project_id }) => result(() => api.operation(`/v1/projects/${encodeURIComponent(project_id)}/signals`)));
+
   return server;
 }
 
