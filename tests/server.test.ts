@@ -176,6 +176,7 @@ describe("QA.army MCP Run parity", () => {
       "tests.list", "tests.create", "tests.get", "tests.update", "tests.archive",
       "runs.list", "runs.create", "runs.get", "runs.start", "runs.watch", "runs.evidence", "runs.cancel",
       "billing.free_tier_check", "auth.claim_card", "integrations.connect_card",
+      "signals.send", "signals.list",
     ]);
     const result = await client.callTool({
       name: "runs.create", arguments: { test_id: `tst_${"4".repeat(32)}` },
@@ -331,6 +332,34 @@ describe("QA.army MCP Run parity", () => {
     const htmlCard = await client.readResource({ uri: "ui://qa-army/cards/free-tier" });
     expect(htmlCard.contents[0]).toMatchObject({ mimeType: "text/html;profile=mcp-app" });
     expect((htmlCard.contents[0] as { text: string }).text).toContain("border-radius: 0");
+  });
+
+  it("dispatches signals.send and signals.list against /v1/projects/{id}/signals", async () => {
+    const project = `prj_${"3".repeat(32)}`;
+    const persona = `per_${"4".repeat(32)}`;
+    const request = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({
+      signal: { id: `sig_${"5".repeat(32)}`, status: "QUEUED" },
+    }), { status: 202, headers: { "content-type": "application/json" } }));
+    const server = createVenkatMcpServer({ baseUrl: "https://api.qa.army", accessToken: "token", request });
+    const client = new Client({ name: "venkat-test", version: "1.0.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport); await client.connect(clientTransport);
+    open.push(client, server);
+
+    const sent = await client.callTool({
+      name: "signals.send",
+      arguments: { project_id: project, message: "Checkout 500 spike", persona_id: persona, source: "posthog", request_key: "sig-req-001" },
+    });
+    expect(sent.isError).not.toBe(true);
+    expect(String(request.mock.calls[0]?.[0])).toBe(`https://api.qa.army/v1/projects/${project}/signals`);
+    expect(request.mock.calls[0]?.[1]?.method).toBe("POST");
+    expect(JSON.parse(String(request.mock.calls[0]?.[1]?.body))).toEqual({
+      message: "Checkout 500 spike", persona_id: persona, source: "posthog",
+    });
+
+    const listed = await client.callTool({ name: "signals.list", arguments: { project_id: project } });
+    expect(listed.isError).not.toBe(true);
+    expect(String(request.mock.calls[1]?.[0])).toBe(`https://api.qa.army/v1/projects/${project}/signals`);
   });
 });
 
