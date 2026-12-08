@@ -1,0 +1,53 @@
+# QA.army Cloud MCP App (`mcp.qa.army/mcp`)
+
+Standalone MIT-licensed Streamable HTTP MCP App server built with [`mcp-use`](https://github.com/mcp-use/mcp-use) (`v2.13.1`), WorkOS AuthKit OAuth 2.1, and interactive React MCP App Views.
+
+This package lives under `cloud/` and is completely isolated from the root `@qa-army/mcp` stdio npm package.
+
+## Endpoints & Authentication
+
+- **MCP Streamable HTTP endpoint:** `/mcp` (`https://mcp.qa.army/mcp`)
+- **Health probe:** `GET /health`
+- **OAuth 2.1 Protected Resource Metadata (RFC 9728):** `/.well-known/oauth-protected-resource/mcp`
+- **Authorization Server:** WorkOS AuthKit (`oauthWorkOSProvider` via `mcp-use/oauth/workos`, default subdomain `heavenly-experience-04.authkit.app`)
+- **Upstream REST API:** `QA_ARMY_API_BASE_URL` (defaults to `https://api.qa.army`; rejects non-HTTPS non-localhost origins)
+
+Every MCP request forwards only the verified per-request `ctx.auth.accessToken` to `https://api.qa.army/v1`, preserves `403` remediation and `idempotency-key` / `if-match` headers, never logs tokens, and strips raw signed storage URLs from evidence responses.
+
+## Tools & Interactive Views
+
+14 registered tools:
+
+- `workspaces_list`
+- `projects_list`, `projects_create`
+- `tests_list`, `tests_get`, `tests_create`, `tests_run`
+- `runs_get` (bound to `views/run-verdict/view.tsx`)
+- `runs_evidence`
+- `prs_list`, `prs_get` (bound to `views/pr-verification/view.tsx`)
+- `signals_send`, `signals_list`
+- `account_free_tier_status` (bound to `views/free-tier-status/view.tsx`)
+
+Interactive Views use `mcp-use/react` (`useToolContext`, `useCallTool`, `useOpenExternal`, `useViewTheme`), follow strict square-corner geometry (`border-radius: 0`), and surface:
+
+- **Free Plan:** `10` saved Tests + `100` one-time Cloud Runs (`2` concurrent Runs)
+- **Paid Plans:** Hobby (`$39/mo · 150 Runs/mo`), Startup (`$149/mo · 750 Runs/mo`), Boost (`$499/mo · 3,000 Runs/mo`)
+- **PR Verifications:** Regression + Dynamic suite Run verdicts with `app.qa.army` links (human reviewers approve and merge pull requests)
+
+## Local Development & Verification
+
+```sh
+npm ci
+npm run validate
+npm run dev
+```
+
+## Portable Container Build
+
+```sh
+docker build -t qa-army-mcp-cloud .
+docker run --rm -p 3000:3000 \
+  -e MCP_USE_OAUTH_WORKOS_SUBDOMAIN=heavenly-experience-04.authkit.app \
+  -e MCP_URL=http://localhost:3000 \
+  -e QA_ARMY_API_BASE_URL=https://api.qa.army \
+  qa-army-mcp-cloud
+```

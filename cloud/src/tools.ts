@@ -1,0 +1,323 @@
+import type { CallToolResult, MCPServer, OAuthAuth, RequestContext } from "mcp-use";
+import type { WorkOSOAuthUser } from "mcp-use/oauth/workos";
+import * as z from "zod";
+import { QaArmyApiClient, QaArmyApiError } from "./api.js";
+import {
+  freeTierStatusOutputSchema,
+  genericRecordOutputSchema,
+  prVerificationOutputSchema,
+  projectCreateInputSchema,
+  projectIdSchema,
+  personaIdSchema,
+  requestKeySchema,
+  runEvidenceOutputSchema,
+  runIdSchema,
+  runReceiptSchema,
+  testIdSchema,
+  testsCreateInputSchema,
+  verificationIdSchema,
+  workspaceIdSchema,
+} from "./schemas.js";
+
+const readOnlyAnnotations = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+} as const;
+
+const mutateAnnotations = {
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: false,
+} as const;
+
+type CloudCtx = RequestContext<WorkOSOAuthUser, true>;
+
+function bearerFromContext(ctx: CloudCtx): string {
+  const token = ctx.auth?.accessToken;
+  if (typeof token === "string" && token.trim().length > 0) {
+    return token;
+  }
+  const header = ctx.request?.header("authorization") ?? ctx.req?.header("authorization");
+  const match = header?.match(/^Bearer\s+([^\s]{1,4096})$/i);
+  if (match?.[1]) {
+    return match[1];
+  }
+  throw new QaArmyApiError(401, "missing_token", "Sign in via WorkOS OAuth to authorize QA.army API requests.");
+}
+
+async function runTool<T extends Record<string, unknown>>(
+  ctx: CloudCtx,
+  work: (token: string) => Promise<T>,
+): Promise<(CallToolResult & { structuredContent: T }) | (CallToolResult & { isError: true })> {
+  try {
+    const token = bearerFromContext(ctx);
+    const data = await work(token);
+    return {
+      content: [{ type: "text", text: JSON.stringify(data) }],
+      structuredContent: data,
+    };
+  } catch (err) {
+    const message = err instanceof QaArmyApiError ? err.message : "QA.army could not complete the request.";
+    return {
+      isError: true,
+      content: [{ type: "text", text: message }],
+    };
+  }
+}
+
+export function registerQaArmyCloudTools(
+  server: MCPServer<WorkOSOAuthUser>,
+  api: QaArmyApiClient,
+) {
+  const workspacesList = server.tool(
+    {
+      name: "workspaces_list",
+      title: "List Workspaces",
+      description: "List every Workspace authorized for the signed-in QA.army account.",
+      inputSchema: z.strictObject({}),
+      outputSchema: genericRecordOutputSchema,
+      annotations: readOnlyAnnotations,
+    },
+    (_input, ctx) => runTool(ctx, (token) => api.operation(token, "/v1/workspaces")),
+  );
+
+  const projectsList = server.tool(
+    {
+      name: "projects_list",
+      title: "List Projects",
+      description: "List Projects inside one authorized Workspace.",
+      inputSchema: z.strictObject({ workspace_id: workspaceIdSchema }),
+      outputSchema: genericRecordOutputSchema,
+      annotations: readOnlyAnnotations,
+    },
+    ({ workspace_id }, ctx) =>
+      runTool(ctx, (token) => api.operation(token, `/v1/workspaces/${encodeURIComponent(workspace_id)}/projects`)),
+  );
+
+  const projectsCreate = server.tool(
+    {
+      name: "projects_create",
+      title: "Create Project",
+      description: "Create a Web or Mobile Project in one authorized Workspace.",
+      inputSchema: projectCreateInputSchema,
+      outputSchema: genericRecordOutputSchema,
+      annotations: mutateAnnotations,
+    },
+    ({ workspace_id, request_key, ...body }, ctx) =>
+      runTool(ctx, (token) =>
+        api.operation(token, `/v1/workspaces/${encodeURIComponent(workspace_id)}/projects`, {
+          method: "POST",
+          body,
+          ...(request_key ? { idempotencyKey: request_key } : {}),
+        }),
+      ),
+  );
+
+  const testsList = server.tool(
+    {
+      name: "tests_list",
+      title: "List Tests",
+      description: "List active saved Tests for one authorized Project.",
+      inputSchema: z.strictObject({ project_id: projectIdSchema }),
+      outputSchema: genericRecordOutputSchema,
+      annotations: readOnlyAnnotations,
+    },
+    ({ project_id }, ctx) =>
+      runTool(ctx, (token) => api.operation(token, `/v1/projects/${encodeURIComponent(project_id)}/tests`)),
+  );
+
+  const testsGet = server.tool(
+    {
+      name: "tests_get",
+      title: "Get Test",
+      description: "Get one authorized Test specification and ordered steps.",
+      inputSchema: z.strictObject({ test_id: testIdSchema }),
+      outputSchema: genericRecordOutputSchema,
+      annotations: readOnlyAnnotations,
+    },
+    ({ test_id }, ctx) => runTool(ctx, (token) => api.operation(token, `/v1/tests/${encodeURIComponent(test_id)}`)),
+  );
+
+  const testsCreate = server.tool(
+    {
+      name: "tests_create",
+      title: "Create Test",
+      description: "Create a durable Test with ordered steps in one authorized Project.",
+      inputSchema: testsCreateInputSchema,
+      outputSchema: genericRecordOutputSchema,
+      annotations: mutateAnnotations,
+    },
+    ({ project_id, request_key, ...body }, ctx) =>
+      runTool(ctx, (token) =>
+        api.operation(token, `/v1/projects/${encodeURIComponent(project_id)}/tests`, {
+          method: "POST",
+          body,
+          ...(request_key ? { idempotencyKey: request_key } : {}),
+        }),
+      ),
+  );
+
+  const testsRun = server.tool(
+    {
+      name: "tests_run",
+      title: "Run Test",
+      description: "Create and start an isolated QA.army Cloud Run for a saved Test.",
+      inputSchema: z.strictObject({
+        test_id: testIdSchema,
+        request_key: requestKeySchema.optional(),
+      }),
+      outputSchema: runReceiptSchema,
+      annotations: mutateAnnotations,
+    },
+    ({ test_id, request_key }, ctx) =>
+      runTool(ctx, async (token) => {
+        const created = await api.createRun(token, test_id, request_key);
+        return api.startRun(token, created.id);
+      }),
+  );
+
+  const runsGet = server.tool(
+    {
+      name: "runs_get",
+      title: "Get Run Verdict",
+      description:
+        "Inspect live Run status and verdict (PASSED, FAILED, ERROR, CANCELLED), step outcomes, and immutable replay link.",
+      inputSchema: z.strictObject({ run_id: runIdSchema }),
+      outputSchema: runReceiptSchema,
+      annotations: readOnlyAnnotations,
+      view: {
+        name: "run-verdict",
+        description: "Displays Run status, step outcomes, duration, immutable evidence metadata, and replay link.",
+        domain: "https://app.qa.army",
+        prefersBorder: true,
+      },
+    },
+    ({ run_id }, ctx) => runTool(ctx, (token) => api.getRun(token, run_id)),
+  );
+
+  const runsEvidence = server.tool(
+    {
+      name: "runs_evidence",
+      title: "List Run Evidence Metadata",
+      description:
+        "List immutable evidence metadata (IDs, SHA-256 digests, byte sizes) for a Run without exposing raw signed storage URLs.",
+      inputSchema: z.strictObject({ run_id: runIdSchema }),
+      outputSchema: runEvidenceOutputSchema,
+      annotations: readOnlyAnnotations,
+    },
+    ({ run_id }, ctx) => runTool(ctx, (token) => api.getRunEvidence(token, run_id)),
+  );
+
+  const prsList = server.tool(
+    {
+      name: "prs_list",
+      title: "List PR Verifications",
+      description: "List GitHub PR dynamic and regression verifications for one authorized Project.",
+      inputSchema: z.strictObject({ project_id: projectIdSchema }),
+      outputSchema: genericRecordOutputSchema,
+      annotations: readOnlyAnnotations,
+    },
+    ({ project_id }, ctx) =>
+      runTool(ctx, (token) => api.operation(token, `/v1/projects/${encodeURIComponent(project_id)}/pr-verifications`)),
+  );
+
+  const prsGet = server.tool(
+    {
+      name: "prs_get",
+      title: "Get PR Verification",
+      description:
+        "Read Regression and Dynamic suite Run verdicts for one PR verification. Human reviewers approve and merge pull requests.",
+      inputSchema: z.strictObject({ verification_id: verificationIdSchema }),
+      outputSchema: prVerificationOutputSchema,
+      annotations: readOnlyAnnotations,
+      view: {
+        name: "pr-verification",
+        description: "Displays Regression and Dynamic PR verification Run verdicts and links to app.qa.army.",
+        domain: "https://app.qa.army",
+        prefersBorder: true,
+      },
+    },
+    ({ verification_id }, ctx) => runTool(ctx, (token) => api.getPrVerification(token, verification_id)),
+  );
+
+  const signalsSend = server.tool(
+    {
+      name: "signals_send",
+      title: "Send QA Signal",
+      description: "Send a production error, telemetry anomaly, or QA signal for autonomous reproduction in a Project.",
+      inputSchema: z.strictObject({
+        project_id: projectIdSchema,
+        message: z.string().min(1).max(4000),
+        persona_id: personaIdSchema.optional(),
+        source: z.string().min(1).max(120).optional(),
+        request_key: requestKeySchema.optional(),
+      }),
+      outputSchema: genericRecordOutputSchema,
+      annotations: mutateAnnotations,
+    },
+    ({ project_id, message, persona_id, source, request_key }, ctx) =>
+      runTool(ctx, (token) =>
+        api.operation(token, `/v1/projects/${encodeURIComponent(project_id)}/signals`, {
+          method: "POST",
+          body: {
+            message,
+            ...(persona_id ? { persona_id } : {}),
+            ...(source ? { source } : {}),
+          },
+          ...(request_key ? { idempotencyKey: request_key } : {}),
+        }),
+      ),
+  );
+
+  const signalsList = server.tool(
+    {
+      name: "signals_list",
+      title: "List QA Signals",
+      description: "List QA signals submitted for an authorized Project.",
+      inputSchema: z.strictObject({ project_id: projectIdSchema }),
+      outputSchema: genericRecordOutputSchema,
+      annotations: readOnlyAnnotations,
+    },
+    ({ project_id }, ctx) =>
+      runTool(ctx, (token) => api.operation(token, `/v1/projects/${encodeURIComponent(project_id)}/signals`)),
+  );
+
+  const accountFreeTierStatus = server.tool(
+    {
+      name: "account_free_tier_status",
+      title: "Account Plan & Free Tier Status",
+      description:
+        "Check remaining Free plan allowance (10 saved Tests, 100 one-time Cloud Runs) and paid plans (Hobby $39/mo, Startup $149/mo, Boost $499/mo).",
+      inputSchema: z.strictObject({ workspace_id: workspaceIdSchema }),
+      outputSchema: freeTierStatusOutputSchema,
+      annotations: readOnlyAnnotations,
+      view: {
+        name: "free-tier-status",
+        description: "Displays QA.army Free tier usage (10 saved Tests, 100 Cloud Runs) and Hobby, Startup, and Boost plans.",
+        domain: "https://app.qa.army",
+        prefersBorder: true,
+      },
+    },
+    ({ workspace_id }, ctx) => runTool(ctx, (token) => api.getFreeTierStatus(token, workspace_id)),
+  );
+
+  return {
+    workspacesList,
+    projectsList,
+    projectsCreate,
+    testsList,
+    testsGet,
+    testsCreate,
+    testsRun,
+    runsGet,
+    runsEvidence,
+    prsList,
+    prsGet,
+    signalsSend,
+    signalsList,
+    accountFreeTierStatus,
+  };
+}
+
+export type { OAuthAuth };
