@@ -83,6 +83,37 @@ describe("QA.army Cloud MCP App Views", () => {
     expect(html).toContain("Open Workspace on app.qa.army");
   });
 
+  it("renders Unavailable when Cloud Run usage balances are null", () => {
+    mockToolContext = {
+      status: "ready",
+      toolInput: { workspace_id: `wsp_${"1".repeat(32)}` },
+      toolOutput: {
+        workspace_id: `wsp_${"1".repeat(32)}`,
+        workspace_slug: "acme",
+        workspace_name: "Acme Workspace",
+        workspace_url: "https://app.qa.army/dashboard/acme/projects",
+        plan_name: "Free",
+        usage_status: "UNAVAILABLE",
+        saved_tests_limit: 10,
+        saved_tests_used: null,
+        included_runs_limit: null,
+        runs_consumed: null,
+        runs_reserved: null,
+        runs_remaining: null,
+        max_concurrent_runs: 2,
+        max_fix_draft_prs: 3,
+        resets_at: null,
+        paid_plans: [
+          { plan: "Hobby", price_usd_month: 39, runs_per_month: 150, label: "Hobby $39/mo · 150 Runs/mo" },
+        ],
+      },
+    };
+
+    const html = renderToStaticMarkup(<FreeTierStatusView />);
+    expect(html).toContain("Unavailable");
+    expect(html).not.toContain("100 / 100");
+  });
+
   it("renders Run verdict, step outcomes, and replay CTA", () => {
     const runId = `run_${"4".repeat(32)}`;
     mockToolContext = {

@@ -1,7 +1,9 @@
 import {
   evidenceItemSchema,
   freeTierStatusOutputSchema,
+  projectIdSchema,
   prVerificationOutputSchema,
+  runIdSchema,
   runReceiptSchema,
 } from "./schemas.js";
 import type * as z from "zod";
@@ -278,7 +280,7 @@ function computeDurationMs(run: Readonly<Record<string, unknown>>): number | nul
   if (typeof run.duration_ms === "number" && Number.isInteger(run.duration_ms) && run.duration_ms >= 0) {
     return run.duration_ms;
   }
-  const startRaw = typeof run.started_at === "string" ? run.started_at : typeof run.resolved_at === "string" ? run.resolved_at : null;
+  const startRaw = typeof run.started_at === "string" ? run.started_at : null;
   const endRaw = typeof run.completed_at === "string" ? run.completed_at : null;
   if (!startRaw || !endRaw) return null;
   const diff = Date.parse(endRaw) - Date.parse(startRaw);
@@ -337,21 +339,37 @@ export function normalizeFreeTierStatus(
   const usage =
     dashboard.usage && typeof dashboard.usage === "object" && !Array.isArray(dashboard.usage)
       ? (dashboard.usage as Readonly<Record<string, unknown>>)
-      : {};
+      : undefined;
 
   const slug = typeof workspace.slug === "string" && workspace.slug.length > 0 ? workspace.slug : workspaceId;
   const name = typeof workspace.name === "string" && workspace.name.length > 0 ? workspace.name : "Workspace";
-  const planName = typeof usage.plan_name === "string" && usage.plan_name.length > 0 ? usage.plan_name : CANONICAL_FREE_TIER.planName;
-  const usageStatus = typeof usage.usage_status === "string" ? usage.usage_status : "AUTHORITATIVE";
+  const planName =
+    usage && typeof usage.plan_name === "string" && usage.plan_name.length > 0
+      ? usage.plan_name
+      : CANONICAL_FREE_TIER.planName;
 
-  const includedRuns = readNonNegInt(usage.included_runs) ?? CANONICAL_FREE_TIER.includedRunsLimit;
-  const runsConsumed = readNonNegInt(usage.runs_consumed) ?? 0;
-  const runsReserved = readNonNegInt(usage.runs_reserved) ?? 0;
-  const runsRemaining =
-    readNonNegInt(usage.runs_remaining) ?? Math.max(0, includedRuns - runsConsumed - runsReserved);
-  const savedTestsLimit = readNonNegInt(usage.saved_tests_limit) ?? CANONICAL_FREE_TIER.savedTestsLimit;
-  const savedTestsUsed = readNonNegInt(usage.saved_tests_used) ?? null;
-  const resetsAt = typeof usage.resets_at === "string" ? usage.resets_at : null;
+  const rawUsageStatus =
+    usage && typeof usage.usage_status === "string" && usage.usage_status.length > 0
+      ? usage.usage_status
+      : usage && typeof usage.status === "string" && usage.status.length > 0
+        ? usage.status
+        : undefined;
+
+  const includedRuns = usage ? readNonNegInt(usage.included_runs) ?? null : null;
+  const runsConsumed = usage ? readNonNegInt(usage.runs_consumed) ?? null : null;
+  const runsReserved = usage ? readNonNegInt(usage.runs_reserved) ?? null : null;
+  const runsRemaining = usage
+    ? readNonNegInt(usage.runs_remaining) ??
+      (includedRuns !== null && runsConsumed !== null && runsReserved !== null
+        ? Math.max(0, includedRuns - runsConsumed - runsReserved)
+        : null)
+    : null;
+  const hasAuthoritativeAllowance = includedRuns !== null && runsRemaining !== null;
+  const usageStatus = rawUsageStatus && hasAuthoritativeAllowance ? rawUsageStatus : "UNAVAILABLE";
+
+  const savedTestsLimit = (usage ? readNonNegInt(usage.saved_tests_limit) : undefined) ?? CANONICAL_FREE_TIER.savedTestsLimit;
+  const savedTestsUsed = usage ? readNonNegInt(usage.saved_tests_used) ?? null : null;
+  const resetsAt = usage && typeof usage.resets_at === "string" ? usage.resets_at : null;
 
   return freeTierStatusOutputSchema.parse({
     workspace_id: workspaceId,
@@ -366,8 +384,8 @@ export function normalizeFreeTierStatus(
     runs_consumed: runsConsumed,
     runs_reserved: runsReserved,
     runs_remaining: runsRemaining,
-    max_concurrent_runs: readNonNegInt(usage.max_concurrent_runs) ?? CANONICAL_FREE_TIER.maxConcurrentRuns,
-    max_fix_draft_prs: readNonNegInt(usage.max_fix_draft_prs) ?? CANONICAL_FREE_TIER.maxFixDraftPrs,
+    max_concurrent_runs: (usage ? readNonNegInt(usage.max_concurrent_runs) : undefined) ?? CANONICAL_FREE_TIER.maxConcurrentRuns,
+    max_fix_draft_prs: (usage ? readNonNegInt(usage.max_fix_draft_prs) : undefined) ?? CANONICAL_FREE_TIER.maxFixDraftPrs,
     resets_at: resetsAt,
     paid_plans: [...CANONICAL_FREE_TIER.paidPlans],
   });
@@ -383,15 +401,24 @@ export function normalizePrVerification(
       : payload;
 
   const id = typeof recordObj.id === "string" ? recordObj.id : fallbackId;
-  const projectId = typeof recordObj.project_id === "string" ? recordObj.project_id : `prj_${"0".repeat(32)}`;
+  const projectParsed = projectIdSchema.safeParse(recordObj.project_id);
+  if (!projectParsed.success) {
+    throw new Error("QA.army returned an invalid PR verification");
+  }
+  const projectId = projectParsed.data;
   const rawRuns = Array.isArray(recordObj.runs) ? recordObj.runs : [];
   const runs = rawRuns
     .filter((entry): entry is Record<string, unknown> => !!entry && typeof entry === "object" && !Array.isArray(entry))
     .map((entry) => {
+      const runIdCandidate = typeof entry.run_id === "string" ? entry.run_id : entry.id;
+      const runIdParsed = runIdSchema.safeParse(runIdCandidate);
+      if (!runIdParsed.success) {
+        throw new Error("QA.army returned an invalid PR verification");
+      }
       const safeRunUrl =
         typeof entry.run_url === "string" && entry.run_url.startsWith(`${APP_ORIGIN}/`) ? entry.run_url : undefined;
       return {
-        run_id: typeof entry.run_id === "string" ? entry.run_id : typeof entry.id === "string" ? entry.id : "unknown",
+        run_id: runIdParsed.data,
         ...(typeof entry.test_id === "string" ? { test_id: entry.test_id } : {}),
         ...(typeof entry.test_name === "string" ? { test_name: sanitizeSafeText(entry.test_name, 120) } : {}),
         ...(entry.suite === "regression" || entry.suite === "dynamic" ? { suite: entry.suite } : {}),

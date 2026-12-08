@@ -306,6 +306,7 @@ describe("QA.army Cloud MCP Server", () => {
     const runRpc = await parseMcpResponse(runCall);
     expect((runRpc.result as { structuredContent: { status: string } }).structuredContent.status).toBe("QUEUED");
     expect(apiFetch.mock.calls[1]?.[1]?.headers).toMatchObject({ "idempotency-key": "run-key-0001" });
+    expect(apiFetch.mock.calls[2]?.[1]?.headers).toMatchObject({ "idempotency-key": "run-key-0001:start" });
 
     const prForbidden = await server.fetch(
       mcpRequest(
@@ -492,5 +493,111 @@ describe("QA.army Cloud MCP Server", () => {
       dynamic_status: "PASSED",
     });
     expect(String(prStructured.human_review_note)).toContain("human reviewers approve and merge");
+  });
+
+  it("does not re-start a Run that is no longer READY and derives deterministic start idempotency keys", async () => {
+    let createMode: "QUEUED" | "READY" = "QUEUED";
+    const apiFetch = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/v1/runs") && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            run: {
+              id: RUN_ID,
+              status: createMode,
+              workspace_id: WORKSPACE_ID,
+              project_id: PROJECT_ID,
+              test_group_id: null,
+              test_id: TEST_ID,
+              run_url: `https://app.qa.army/dashboard/acme/projects/${PROJECT_ID}/tests/${TEST_ID}/runs/${RUN_ID}`,
+              context_schema_version: 5,
+              context_hash: `sha256:${"a".repeat(64)}`,
+              resolved_at: "2026-12-07T00:00:00.000Z",
+              completed_at: null,
+              cancellation_requested_at: null,
+              outcome_summary: null,
+            },
+          }),
+          { status: 201, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.endsWith(`/v1/runs/${RUN_ID}/start`) && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            run: {
+              id: RUN_ID,
+              status: "QUEUED",
+              workspace_id: WORKSPACE_ID,
+              project_id: PROJECT_ID,
+              test_group_id: null,
+              test_id: TEST_ID,
+              run_url: `https://app.qa.army/dashboard/acme/projects/${PROJECT_ID}/tests/${TEST_ID}/runs/${RUN_ID}`,
+              context_schema_version: 5,
+              context_hash: `sha256:${"a".repeat(64)}`,
+              resolved_at: "2026-12-07T00:00:00.000Z",
+              completed_at: null,
+              cancellation_requested_at: null,
+              outcome_summary: null,
+            },
+          }),
+          { status: 202, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("{}", { status: 404 });
+    });
+
+    const token = "workos_oauth_bearer_token_retry";
+    const { server } = createQaArmyCloudServer({
+      apiBaseUrl: "https://api.qa.army",
+      oauth: createMockWorkOSOAuth(token),
+      fetch: apiFetch,
+    });
+    primeTestViews(server);
+    servers.push(server);
+
+    const alreadyQueued = await server.fetch(
+      mcpRequest(
+        {
+          jsonrpc: "2.0",
+          id: 30,
+          method: "tools/call",
+          params: { name: "tests_run", arguments: { test_id: TEST_ID, request_key: "retry-key-0001" } },
+        },
+        token,
+      ),
+    );
+    const alreadyQueuedRpc = await parseMcpResponse(alreadyQueued);
+    expect((alreadyQueuedRpc.result as { structuredContent: { status: string } }).structuredContent.status).toBe("QUEUED");
+    expect(apiFetch).toHaveBeenCalledTimes(1);
+
+    createMode = "READY";
+    const maxLenKey = "k".repeat(128);
+    await server.fetch(
+      mcpRequest(
+        {
+          jsonrpc: "2.0",
+          id: 31,
+          method: "tools/call",
+          params: { name: "tests_run", arguments: { test_id: TEST_ID, request_key: maxLenKey } },
+        },
+        token,
+      ),
+    );
+    const startHeadersLong = apiFetch.mock.calls[2]?.[1]?.headers as Record<string, string>;
+    expect(startHeadersLong["idempotency-key"]).toMatch(/^start:[a-f0-9]{64}$/);
+
+    await server.fetch(
+      mcpRequest(
+        {
+          jsonrpc: "2.0",
+          id: 32,
+          method: "tools/call",
+          params: { name: "tests_run", arguments: { test_id: TEST_ID } },
+        },
+        token,
+      ),
+    );
+    const startHeadersNoKey = apiFetch.mock.calls[4]?.[1]?.headers as Record<string, string>;
+    expect(startHeadersNoKey["idempotency-key"]).toBe(`start:${RUN_ID}`);
   });
 });
