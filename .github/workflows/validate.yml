@@ -41,3 +41,21 @@ jobs:
           name: npm-package
           path: qa-army-mcp-*.tgz
           if-no-files-found: error
+
+  validate-cloud:
+    name: validate (cloud)
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: cloud
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: cloud/package-lock.json
+      - run: npm ci
+      - run: npm run validate

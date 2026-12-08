@@ -1,0 +1,496 @@
+import { oauthCustomProvider } from "mcp-use/oauth";
+import type { WorkOSOAuthUser } from "mcp-use/oauth/workos";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createQaArmyCloudServer, createWorkOSOAuthConfig, DEFAULT_WORKOS_SUBDOMAIN } from "../src/server.js";
+
+const WORKSPACE_ID = `wsp_${"1".repeat(32)}`;
+const PROJECT_ID = `prj_${"2".repeat(32)}`;
+const TEST_ID = `tst_${"3".repeat(32)}`;
+const RUN_ID = `run_${"4".repeat(32)}`;
+const PR_VERIFICATION_ID = `prv_${"5".repeat(32)}`;
+
+function createMockWorkOSOAuth(expectedToken = "test_workos_access_token") {
+  return oauthCustomProvider<WorkOSOAuthUser>({
+    resource: "https://mcp.qa.army/mcp",
+    resourceName: "QA.army MCP Server",
+    oauthMetadata: {
+      issuer: `https://${DEFAULT_WORKOS_SUBDOMAIN}`,
+      authorization_endpoint: `https://${DEFAULT_WORKOS_SUBDOMAIN}/oauth2/authorize`,
+      token_endpoint: `https://${DEFAULT_WORKOS_SUBDOMAIN}/oauth2/token`,
+      registration_endpoint: `https://${DEFAULT_WORKOS_SUBDOMAIN}/oauth2/register`,
+      response_types_supported: ["code"],
+      grant_types_supported: ["authorization_code", "refresh_token"],
+      code_challenge_methods_supported: ["S256"],
+    },
+    createTokenVerifier: (resource) => ({
+      async verifyAccessToken(token: string) {
+        if (token !== expectedToken) {
+          throw new Error("Invalid bearer token");
+        }
+        return {
+          token,
+          clientId: "client_test",
+          scopes: ["openid", "profile", "email"],
+          expiresAt: Math.floor(Date.now() / 1000) + 3600,
+          resource,
+          extra: {
+            payload: {
+              sub: "user_01TESTWORKOSUSER",
+              email: "dev@qa.army",
+              email_verified: true,
+            },
+          },
+        };
+      },
+    }),
+    mapAuthInfo: (authInfo) => ({
+      user: {
+        id: "user_01TESTWORKOSUSER",
+        email: "dev@qa.army",
+        emailVerified: true,
+        roles: [] as string[],
+      },
+      payload: (authInfo.extra?.payload as Record<string, unknown> | undefined) ?? {},
+      permissions: [],
+    }),
+  });
+}
+
+async function parseMcpResponse(response: Response): Promise<Record<string, unknown>> {
+  const text = await response.text();
+  const contentType = response.headers.get("content-type") ?? "";
+  if (contentType.includes("text/event-stream")) {
+    const dataLines = text
+      .split(/\r?\n/)
+      .filter((line) => line.startsWith("data:"))
+      .map((line) => line.slice(5).trim())
+      .filter(Boolean);
+    const last = dataLines.at(-1);
+    if (!last) throw new Error(`Empty SSE response: ${text}`);
+    return JSON.parse(last) as Record<string, unknown>;
+  }
+  return JSON.parse(text) as Record<string, unknown>;
+}
+
+function mcpRequest(
+  body: Record<string, unknown>,
+  token?: string,
+): Request {
+  return new Request("https://mcp.qa.army/mcp", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify(body),
+  });
+}
+
+function primeTestViews(server: ReturnType<typeof createQaArmyCloudServer>["server"]) {
+  server.__primeViews(
+    {
+      "free-tier-status": { kind: "inline", js: "export {};", css: "" },
+      "run-verdict": { kind: "inline", js: "export {};", css: "" },
+      "pr-verification": { kind: "inline", js: "export {};", css: "" },
+    },
+    { buildId: "test-build" },
+  );
+}
+
+describe("QA.army Cloud MCP Server", () => {
+  const servers: Array<{ close(): Promise<void> }> = [];
+
+  afterEach(async () => {
+    await Promise.all(servers.splice(0).map((s) => s.close()));
+  });
+
+  it("configures WorkOS AuthKit OAuth 2.1 provider with canonical default subdomain", () => {
+    const oauth = createWorkOSOAuthConfig({ oauthResource: "https://mcp.qa.army/mcp" });
+    expect(oauth.oauthMetadata).toMatchObject({
+      issuer: "https://heavenly-experience-04.authkit.app",
+      authorization_endpoint: "https://heavenly-experience-04.authkit.app/oauth2/authorize",
+      token_endpoint: "https://heavenly-experience-04.authkit.app/oauth2/token",
+      registration_endpoint: "https://heavenly-experience-04.authkit.app/oauth2/register",
+    });
+    expect(() => createWorkOSOAuthConfig({ workosSubdomain: "http://insecure.example.com" })).toThrow();
+  });
+
+  it("serves public /health, OAuth protected-resource metadata, and rejects unauthenticated /mcp with 401", async () => {
+    const { server } = createQaArmyCloudServer({
+      oauthResource: "https://mcp.qa.army/mcp",
+    });
+    primeTestViews(server);
+    servers.push(server);
+
+    const health = await server.fetch(new Request("https://mcp.qa.army/health"));
+    expect(health.status).toBe(200);
+    expect(await health.json()).toEqual({
+      ok: true,
+      service: "qa-army-mcp-cloud",
+      endpoint: "/mcp",
+    });
+
+    const prm = await server.fetch(
+      new Request("https://mcp.qa.army/.well-known/oauth-protected-resource/mcp"),
+    );
+    expect(prm.status).toBe(200);
+    expect(await prm.json()).toMatchObject({
+      resource: "https://mcp.qa.army/mcp",
+      authorization_servers: ["https://heavenly-experience-04.authkit.app"],
+    });
+
+    const unauth = await server.fetch(
+      mcpRequest({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1.0.0" } } }),
+    );
+    expect(unauth.status).toBe(401);
+    expect(unauth.headers.get("www-authenticate")).toContain("Bearer");
+  });
+
+  it("registers all 14 tools, binds 3 Views, forwards ctx.auth.accessToken, and preserves 403 remediation", async () => {
+    const apiFetch = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/v1/workspaces")) {
+        return new Response(JSON.stringify({ workspaces: [{ id: WORKSPACE_ID, slug: "acme", name: "Acme" }] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.endsWith(`/v1/workspaces/${WORKSPACE_ID}`)) {
+        return new Response(
+          JSON.stringify({
+            workspace: { id: WORKSPACE_ID, slug: "acme", name: "Acme" },
+            usage: { usage_status: "AUTHORITATIVE", plan_name: "Free", included_runs: 100, runs_consumed: 5, runs_reserved: 0, runs_remaining: 95 },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/v1/runs") && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            run: {
+              id: RUN_ID,
+              status: "READY",
+              workspace_id: WORKSPACE_ID,
+              project_id: PROJECT_ID,
+              test_group_id: null,
+              test_id: TEST_ID,
+              run_url: `https://app.qa.army/dashboard/acme/projects/${PROJECT_ID}/tests/${TEST_ID}/runs/${RUN_ID}`,
+              context_schema_version: 5,
+              context_hash: `sha256:${"a".repeat(64)}`,
+              resolved_at: "2026-12-07T00:00:00.000Z",
+              completed_at: null,
+              cancellation_requested_at: null,
+              outcome_summary: null,
+            },
+          }),
+          { status: 201, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.endsWith(`/v1/runs/${RUN_ID}/start`) && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            run: {
+              id: RUN_ID,
+              status: "QUEUED",
+              workspace_id: WORKSPACE_ID,
+              project_id: PROJECT_ID,
+              test_group_id: null,
+              test_id: TEST_ID,
+              run_url: `https://app.qa.army/dashboard/acme/projects/${PROJECT_ID}/tests/${TEST_ID}/runs/${RUN_ID}`,
+              context_schema_version: 5,
+              context_hash: `sha256:${"a".repeat(64)}`,
+              resolved_at: "2026-12-07T00:00:00.000Z",
+              completed_at: null,
+              cancellation_requested_at: null,
+              outcome_summary: null,
+            },
+          }),
+          { status: 202, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.endsWith(`/v1/pr-verifications/${PR_VERIFICATION_ID}`)) {
+        return new Response(
+          JSON.stringify({ code: "forbidden_workspace", remediation: "Join the Workspace to view PR verifications." }),
+          { status: 403, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("{}", { status: 404 });
+    });
+
+    const token = "workos_oauth_bearer_token_abc";
+    const { server } = createQaArmyCloudServer({
+      apiBaseUrl: "https://api.qa.army",
+      oauth: createMockWorkOSOAuth(token),
+      fetch: apiFetch,
+    });
+    primeTestViews(server);
+    servers.push(server);
+
+    const listRes = await server.fetch(
+      mcpRequest({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }, token),
+    );
+    expect(listRes.status).toBe(200);
+    const listRpc = await parseMcpResponse(listRes);
+    const tools = ((listRpc.result as { tools: Array<{ name: string; _meta?: Record<string, unknown> }> }).tools);
+    expect(tools.map((t) => t.name)).toEqual([
+      "workspaces_list",
+      "projects_list",
+      "projects_create",
+      "tests_list",
+      "tests_get",
+      "tests_create",
+      "tests_run",
+      "runs_get",
+      "runs_evidence",
+      "prs_list",
+      "prs_get",
+      "signals_send",
+      "signals_list",
+      "account_free_tier_status",
+    ]);
+
+    const freeTierTool = tools.find((t) => t.name === "account_free_tier_status");
+    expect(freeTierTool?._meta).toBeDefined();
+
+    const resourcesRes = await server.fetch(
+      mcpRequest({ jsonrpc: "2.0", id: 20, method: "resources/list", params: {} }, token),
+    );
+    expect(resourcesRes.status).toBe(200);
+    const resourcesRpc = await parseMcpResponse(resourcesRes);
+    const resourceUris = ((resourcesRpc.result as { resources: Array<{ uri: string }> }).resources).map((r) => r.uri);
+    expect(resourceUris).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("free-tier-status"),
+        expect.stringContaining("run-verdict"),
+        expect.stringContaining("pr-verification"),
+      ]),
+    );
+
+    const freeTierCall = await server.fetch(
+      mcpRequest(
+        {
+          jsonrpc: "2.0",
+          id: 3,
+          method: "tools/call",
+          params: { name: "account_free_tier_status", arguments: { workspace_id: WORKSPACE_ID } },
+        },
+        token,
+      ),
+    );
+    expect(freeTierCall.status).toBe(200);
+    const freeTierRpc = await parseMcpResponse(freeTierCall);
+    const freeTierResult = freeTierRpc.result as { isError?: boolean; structuredContent: Record<string, unknown> };
+    expect(freeTierResult.isError).not.toBe(true);
+    expect(freeTierResult.structuredContent).toMatchObject({
+      workspace_id: WORKSPACE_ID,
+      saved_tests_limit: 10,
+      included_runs_limit: 100,
+      runs_remaining: 95,
+    });
+    expect(JSON.stringify(freeTierResult)).not.toContain(token);
+    expect(apiFetch.mock.calls[0]?.[1]?.headers).toMatchObject({ authorization: `Bearer ${token}` });
+
+    const runCall = await server.fetch(
+      mcpRequest(
+        {
+          jsonrpc: "2.0",
+          id: 4,
+          method: "tools/call",
+          params: { name: "tests_run", arguments: { test_id: TEST_ID, request_key: "run-key-0001" } },
+        },
+        token,
+      ),
+    );
+    expect(runCall.status).toBe(200);
+    const runRpc = await parseMcpResponse(runCall);
+    expect((runRpc.result as { structuredContent: { status: string } }).structuredContent.status).toBe("QUEUED");
+    expect(apiFetch.mock.calls[1]?.[1]?.headers).toMatchObject({ "idempotency-key": "run-key-0001" });
+
+    const prForbidden = await server.fetch(
+      mcpRequest(
+        {
+          jsonrpc: "2.0",
+          id: 5,
+          method: "tools/call",
+          params: { name: "prs_get", arguments: { verification_id: PR_VERIFICATION_ID } },
+        },
+        token,
+      ),
+    );
+    expect(prForbidden.status).toBe(200);
+    const prRpc = await parseMcpResponse(prForbidden);
+    const prResult = prRpc.result as { isError?: boolean; content: Array<{ text: string }> };
+    expect(prResult.isError).toBe(true);
+    expect(prResult.content[0]?.text).toContain("Join the Workspace to view PR verifications.");
+    expect(prResult.content[0]?.text).not.toContain(token);
+  });
+
+  it("validates inputs before calling REST and strips signed URLs from runs_evidence over /mcp", async () => {
+    const apiFetch = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith(`/v1/runs/${RUN_ID}/evidence`)) {
+        return new Response(
+          JSON.stringify({
+            evidence: [
+              {
+                evidence_id: `evd_${"a".repeat(32)}`,
+                run_id: RUN_ID,
+                attempt: 1,
+                replay_part: null,
+                type: "screenshot",
+                media_type: "image/png",
+                sha256: "c".repeat(64),
+                byte_size: 2048,
+                captured_at: "2026-12-07T00:00:05.000Z",
+                signed_url: "https://bucket.s3.amazonaws.com/shot.png?X-Amz-Signature=topsecret",
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.endsWith(`/v1/runs/${RUN_ID}`)) {
+        return new Response(
+          JSON.stringify({
+            run: {
+              id: RUN_ID,
+              status: "PASSED",
+              workspace_id: WORKSPACE_ID,
+              project_id: PROJECT_ID,
+              test_group_id: null,
+              test_id: TEST_ID,
+              run_url: `https://app.qa.army/dashboard/acme/projects/${PROJECT_ID}/tests/${TEST_ID}/runs/${RUN_ID}`,
+              context_schema_version: 5,
+              context_hash: `sha256:${"a".repeat(64)}`,
+              resolved_at: "2026-12-07T00:00:00.000Z",
+              started_at: "2026-12-07T00:00:01.000Z",
+              completed_at: "2026-12-07T00:00:06.000Z",
+              cancellation_requested_at: null,
+              outcome_summary: "Checkout succeeded.",
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.endsWith(`/v1/pr-verifications/${PR_VERIFICATION_ID}`)) {
+        return new Response(
+          JSON.stringify({
+            id: PR_VERIFICATION_ID,
+            project_id: PROJECT_ID,
+            status: "COMPLETED",
+            verdict: "PASSED",
+            pr_number: 231,
+            head_sha: "abc123def456",
+            repository: "QA-army/demo",
+            regression_status: "PASSED",
+            dynamic_status: "PASSED",
+            runs: [{ run_id: RUN_ID, test_name: "Open Project Integrations", suite: "dynamic", status: "PASSED" }],
+            app_url: `https://app.qa.army/dashboard/acme/projects/${PROJECT_ID}/prs/231`,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.endsWith(`/v1/workspaces/${WORKSPACE_ID}/projects`)) {
+        return new Response(JSON.stringify({ project: { id: PROJECT_ID } }), {
+          status: 201,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response("{}", { status: 404 });
+    });
+
+    const token = "workos_oauth_bearer_token_xyz";
+    const { server } = createQaArmyCloudServer({
+      apiBaseUrl: "https://api.qa.army",
+      oauth: createMockWorkOSOAuth(token),
+      fetch: apiFetch,
+    });
+    primeTestViews(server);
+    servers.push(server);
+
+    const badRun = await server.fetch(
+      mcpRequest(
+        { jsonrpc: "2.0", id: 10, method: "tools/call", params: { name: "runs_get", arguments: { run_id: "bad_id" } } },
+        token,
+      ),
+    );
+    const badRunRpc = await parseMcpResponse(badRun);
+    expect((badRunRpc.result as { isError?: boolean } | undefined)?.isError ?? Boolean(badRunRpc.error)).toBe(true);
+    expect(apiFetch).not.toHaveBeenCalled();
+
+    const createPrj = await server.fetch(
+      mcpRequest(
+        {
+          jsonrpc: "2.0",
+          id: 11,
+          method: "tools/call",
+          params: {
+            name: "projects_create",
+            arguments: {
+              workspace_id: WORKSPACE_ID,
+              name: "Web App",
+              type: "web",
+              target: { url: "https://example.test" },
+              request_key: "prj-create-0001",
+            },
+          },
+        },
+        token,
+      ),
+    );
+    expect(createPrj.status).toBe(200);
+    expect(apiFetch.mock.calls[0]?.[1]?.headers).toMatchObject({ "idempotency-key": "prj-create-0001" });
+    expect(JSON.parse(String(apiFetch.mock.calls[0]?.[1]?.body))).toEqual({
+      name: "Web App",
+      type: "web",
+      target: { url: "https://example.test" },
+    });
+
+    const evRes = await server.fetch(
+      mcpRequest(
+        { jsonrpc: "2.0", id: 12, method: "tools/call", params: { name: "runs_evidence", arguments: { run_id: RUN_ID } } },
+        token,
+      ),
+    );
+    const evRpc = await parseMcpResponse(evRes);
+    const evText = JSON.stringify(evRpc);
+    expect(evText).not.toContain("X-Amz-Signature");
+    expect(evText).not.toContain("signed_url");
+    expect((evRpc.result as { structuredContent: { evidence: unknown[] } }).structuredContent.evidence).toHaveLength(1);
+
+    const runGetRes = await server.fetch(
+      mcpRequest(
+        { jsonrpc: "2.0", id: 13, method: "tools/call", params: { name: "runs_get", arguments: { run_id: RUN_ID } } },
+        token,
+      ),
+    );
+    const runGetRpc = await parseMcpResponse(runGetRes);
+    expect((runGetRpc.result as { structuredContent: Record<string, unknown> }).structuredContent).toMatchObject({
+      id: RUN_ID,
+      status: "PASSED",
+      duration_ms: 5000,
+    });
+
+    const prGetRes = await server.fetch(
+      mcpRequest(
+        {
+          jsonrpc: "2.0",
+          id: 14,
+          method: "tools/call",
+          params: { name: "prs_get", arguments: { verification_id: PR_VERIFICATION_ID } },
+        },
+        token,
+      ),
+    );
+    const prGetRpc = await parseMcpResponse(prGetRes);
+    const prStructured = (prGetRpc.result as { structuredContent: Record<string, unknown> }).structuredContent;
+    expect(prStructured).toMatchObject({
+      id: PR_VERIFICATION_ID,
+      verdict: "PASSED",
+      regression_status: "PASSED",
+      dynamic_status: "PASSED",
+    });
+    expect(String(prStructured.human_review_note)).toContain("human reviewers approve and merge");
+  });
+});
