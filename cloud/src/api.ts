@@ -364,9 +364,8 @@ export function normalizeFreeTierStatus(
         ? Math.max(0, includedRuns - runsConsumed - runsReserved)
         : null)
     : null;
-  const hasUsageBalance =
-    includedRuns !== null || runsConsumed !== null || runsReserved !== null || runsRemaining !== null;
-  const usageStatus = rawUsageStatus && hasUsageBalance ? rawUsageStatus : "UNAVAILABLE";
+  const hasAuthoritativeAllowance = includedRuns !== null && runsRemaining !== null;
+  const usageStatus = rawUsageStatus && hasAuthoritativeAllowance ? rawUsageStatus : "UNAVAILABLE";
 
   const savedTestsLimit = (usage ? readNonNegInt(usage.saved_tests_limit) : undefined) ?? CANONICAL_FREE_TIER.savedTestsLimit;
   const savedTestsUsed = usage ? readNonNegInt(usage.saved_tests_used) ?? null : null;

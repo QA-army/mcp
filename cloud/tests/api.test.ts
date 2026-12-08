@@ -262,6 +262,14 @@ describe("QaArmyApiClient", () => {
     expect(emptyAuthoritative.usage_status).toBe("UNAVAILABLE");
     expect(emptyAuthoritative.runs_remaining).toBeNull();
 
+    const partialAuthoritative = normalizeFreeTierStatus(WORKSPACE_ID, {
+      workspace: { id: WORKSPACE_ID, slug: "acme", name: "Acme QA" },
+      usage: { usage_status: "AUTHORITATIVE", plan_name: "Free", runs_reserved: 0 },
+    });
+    expect(partialAuthoritative.usage_status).toBe("UNAVAILABLE");
+    expect(partialAuthoritative.included_runs_limit).toBeNull();
+    expect(partialAuthoritative.runs_remaining).toBeNull();
+
     const statusAlias = normalizeFreeTierStatus(WORKSPACE_ID, {
       workspace: { id: WORKSPACE_ID, slug: "acme", name: "Acme QA" },
       usage: {
