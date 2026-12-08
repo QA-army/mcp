@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { CallToolResult, MCPServer, OAuthAuth, RequestContext } from "mcp-use";
 import type { WorkOSOAuthUser } from "mcp-use/oauth/workos";
 import * as z from "zod";
@@ -64,6 +65,18 @@ async function runTool<T extends Record<string, unknown>>(
       content: [{ type: "text", text: message }],
     };
   }
+}
+
+function deriveStartRunIdempotencyKey(runId: string, requestKey?: string): string {
+  if (!requestKey) {
+    return `start:${runId}`;
+  }
+  const candidate = `${requestKey}:start`;
+  if (candidate.length <= 128) {
+    return candidate;
+  }
+  const digest = createHash("sha256").update(requestKey).digest("hex").slice(0, 64);
+  return `start:${digest}`;
 }
 
 export function registerQaArmyCloudTools(
@@ -173,7 +186,10 @@ export function registerQaArmyCloudTools(
     ({ test_id, request_key }, ctx) =>
       runTool(ctx, async (token) => {
         const created = await api.createRun(token, test_id, request_key);
-        return api.startRun(token, created.id);
+        if (created.status !== "READY") {
+          return created;
+        }
+        return api.startRun(token, created.id, deriveStartRunIdempotencyKey(created.id, request_key));
       }),
   );
 

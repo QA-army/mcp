@@ -189,4 +189,91 @@ describe("QaArmyApiClient", () => {
     expect(pr.human_review_note).toContain("human reviewers approve and merge");
     expect(JSON.stringify(pr).toLowerCase()).not.toContain("ready to merge");
   });
+
+  it("returns null duration_ms when started_at and duration_ms are absent instead of using resolved_at", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      new Response(
+        JSON.stringify({
+          run: {
+            id: RUN_ID,
+            status: "PASSED",
+            workspace_id: WORKSPACE_ID,
+            project_id: PROJECT_ID,
+            test_group_id: null,
+            test_id: TEST_ID,
+            run_url: `https://app.qa.army/dashboard/acme/projects/${PROJECT_ID}/tests/${TEST_ID}/runs/${RUN_ID}`,
+            context_schema_version: 5,
+            context_hash: `sha256:${"a".repeat(64)}`,
+            resolved_at: "2026-12-07T00:00:00.000Z",
+            completed_at: "2026-12-07T00:05:00.000Z",
+            cancellation_requested_at: null,
+            outcome_summary: "Passed.",
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    const client = new QaArmyApiClient("https://api.qa.army", fetchMock);
+    const run = await client.getRun("token", RUN_ID);
+    expect(run.duration_ms).toBeNull();
+  });
+
+  it("rejects PR verifications with missing or invalid project_id or run_id without fabricating identifiers", () => {
+    expect(() =>
+      normalizePrVerification(
+        {
+          id: PR_VERIFICATION_ID,
+          status: "COMPLETED",
+          runs: [],
+          app_url: `https://app.qa.army/dashboard/acme/projects/${PROJECT_ID}/prs/42`,
+        },
+        PR_VERIFICATION_ID,
+      ),
+    ).toThrow("QA.army returned an invalid PR verification");
+
+    expect(() =>
+      normalizePrVerification(
+        {
+          id: PR_VERIFICATION_ID,
+          project_id: PROJECT_ID,
+          status: "COMPLETED",
+          runs: [{ status: "PASSED" }],
+          app_url: `https://app.qa.army/dashboard/acme/projects/${PROJECT_ID}/prs/42`,
+        },
+        PR_VERIFICATION_ID,
+      ),
+    ).toThrow("QA.army returned an invalid PR verification");
+  });
+
+  it("marks usage_status UNAVAILABLE with null run balances when workspace usage fields are missing", () => {
+    const missingUsage = normalizeFreeTierStatus(WORKSPACE_ID, {
+      workspace: { id: WORKSPACE_ID, slug: "acme", name: "Acme QA" },
+    });
+    expect(missingUsage.usage_status).toBe("UNAVAILABLE");
+    expect(missingUsage.included_runs_limit).toBeNull();
+    expect(missingUsage.runs_consumed).toBeNull();
+    expect(missingUsage.runs_reserved).toBeNull();
+    expect(missingUsage.runs_remaining).toBeNull();
+
+    const emptyAuthoritative = normalizeFreeTierStatus(WORKSPACE_ID, {
+      workspace: { id: WORKSPACE_ID, slug: "acme", name: "Acme QA" },
+      usage: { usage_status: "AUTHORITATIVE", plan_name: "Free" },
+    });
+    expect(emptyAuthoritative.usage_status).toBe("UNAVAILABLE");
+    expect(emptyAuthoritative.runs_remaining).toBeNull();
+
+    const statusAlias = normalizeFreeTierStatus(WORKSPACE_ID, {
+      workspace: { id: WORKSPACE_ID, slug: "acme", name: "Acme QA" },
+      usage: {
+        status: "AUTHORITATIVE",
+        plan_name: "Free",
+        included_runs: 100,
+        runs_consumed: 10,
+        runs_reserved: 2,
+        runs_remaining: 88,
+      },
+    });
+    expect(statusAlias.usage_status).toBe("AUTHORITATIVE");
+    expect(statusAlias.runs_remaining).toBe(88);
+  });
 });

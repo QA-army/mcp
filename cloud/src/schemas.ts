@@ -88,10 +88,10 @@ export const freeTierStatusOutputSchema = z.object({
   usage_status: z.string(),
   saved_tests_limit: z.number().int().positive(),
   saved_tests_used: z.number().int().nonnegative().nullable(),
-  included_runs_limit: z.number().int().nonnegative(),
-  runs_consumed: z.number().int().nonnegative(),
-  runs_reserved: z.number().int().nonnegative(),
-  runs_remaining: z.number().int().nonnegative(),
+  included_runs_limit: z.number().int().nonnegative().nullable(),
+  runs_consumed: z.number().int().nonnegative().nullable(),
+  runs_reserved: z.number().int().nonnegative().nullable(),
+  runs_remaining: z.number().int().nonnegative().nullable(),
   max_concurrent_runs: z.number().int().positive(),
   max_fix_draft_prs: z.number().int().nonnegative(),
   resets_at: z.string().nullable(),
@@ -99,7 +99,7 @@ export const freeTierStatusOutputSchema = z.object({
 });
 
 export const prRunSummarySchema = z.object({
-  run_id: z.string(),
+  run_id: runIdSchema,
   test_id: z.string().optional(),
   test_name: z.string().optional(),
   suite: z.enum(["regression", "dynamic"]).optional(),

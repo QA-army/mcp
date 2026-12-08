@@ -65,7 +65,9 @@ export default function FreeTierStatusView() {
           <div style={{ borderRadius: 0, backgroundColor: palette.subtleBg, border: `1px solid ${palette.border}`, padding: "10px" }}>
             <div style={{ fontSize: "11px", color: palette.muted }}>Cloud Runs Remaining</div>
             <div style={{ fontSize: "18px", fontWeight: 700, marginTop: "2px" }}>
-              {data.runs_remaining} / {data.included_runs_limit}
+              {data.runs_remaining === null || data.included_runs_limit === null
+                ? "Unavailable"
+                : `${data.runs_remaining} / ${data.included_runs_limit}`}
             </div>
           </div>
           <div style={{ borderRadius: 0, backgroundColor: palette.subtleBg, border: `1px solid ${palette.border}`, padding: "10px" }}>
