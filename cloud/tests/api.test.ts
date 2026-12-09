@@ -143,7 +143,7 @@ describe("QaArmyApiClient", () => {
     expect(JSON.stringify(sanitized)).not.toContain("X-Amz-");
   });
 
-  it("normalizes canonical Free tier and Paid plans without forbidden copy", () => {
+  it("normalizes canonical Free tier entitlement without paid plan advertisements or forbidden copy", () => {
     const status = normalizeFreeTierStatus(WORKSPACE_ID, {
       workspace: { id: WORKSPACE_ID, slug: "acme", name: "Acme QA" },
       usage: {
@@ -160,12 +160,13 @@ describe("QaArmyApiClient", () => {
     expect(status.saved_tests_limit).toBe(10);
     expect(status.included_runs_limit).toBe(100);
     expect(status.runs_remaining).toBe(88);
-    expect(status.paid_plans.map((p) => p.label)).toEqual([
-      "Hobby $39/mo · 150 Runs/mo",
-      "Startup $149/mo · 750 Runs/mo",
-      "Boost $499/mo · 3,000 Runs/mo",
-    ]);
-    expect(JSON.stringify(status).toLowerCase()).not.toContain("next free runs via account connections");
+    expect(status).not.toHaveProperty("paid_plans");
+    const serialized = JSON.stringify(status).toLowerCase();
+    expect(serialized).not.toContain("next free runs via account connections");
+    expect(serialized).not.toContain("hobby");
+    expect(serialized).not.toContain("startup");
+    expect(serialized).not.toContain("boost");
+    expect(serialized).not.toContain("$39");
   });
 
   it("normalizes PR verification without claiming merge readiness", () => {

@@ -85,28 +85,9 @@ export default function FreeTierStatusView() {
         </div>
 
         <div style={{ marginTop: "14px", borderTop: `1px solid ${palette.border}`, paddingTop: "12px" }}>
-          <div style={{ fontSize: "12px", fontWeight: 600, marginBottom: "8px" }}>
-            QA.army Plans (Free: 10 saved Tests + 100 one-time Cloud Runs)
-          </div>
-          <div style={{ display: "grid", gap: "6px" }}>
-            {data.paid_plans.map((plan) => (
-              <div
-                key={plan.plan}
-                style={{
-                  borderRadius: 0,
-                  display: "flex",
-                  justifyContent: "space-between",
-                  padding: "8px 10px",
-                  border: `1px solid ${palette.border}`,
-                  backgroundColor: palette.subtleBg,
-                }}
-              >
-                <span style={{ fontWeight: 600 }}>{plan.plan}</span>
-                <span style={{ color: palette.muted }}>
-                  ${plan.price_usd_month}/mo · {plan.runs_per_month.toLocaleString("en-US")} Runs/mo
-                </span>
-              </div>
-            ))}
+          <div style={{ fontSize: "12px", color: palette.muted }}>
+            Status: <span style={{ color: palette.text, fontWeight: 600 }}>{data.usage_status}</span>
+            {data.resets_at ? ` · Resets ${data.resets_at}` : ""}
           </div>
         </div>
 
