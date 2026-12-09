@@ -87,8 +87,13 @@ export default function PrVerificationView() {
 
         <div style={{ marginTop: "12px", borderTop: `1px solid ${palette.border}`, paddingTop: "10px" }}>
           <div style={{ fontSize: "12px", fontWeight: 600, marginBottom: "6px" }}>
-            Verification Runs ({pr.runs.length})
+            Verification Runs ({pr.truncated ? `${pr.runs.length} of ${pr.total_runs}` : pr.runs.length})
           </div>
+          {pr.truncated ? (
+            <div style={{ fontSize: "11px", color: palette.muted, marginBottom: "6px" }}>
+              Showing the first {pr.runs.length} of {pr.total_runs} Runs. Open app.qa.army for the full suite.
+            </div>
+          ) : null}
           {pr.runs.length === 0 ? (
             <div style={{ color: palette.muted }}>No Runs recorded for this PR verification yet.</div>
           ) : (

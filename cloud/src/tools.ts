@@ -36,7 +36,7 @@ const mutateClosedAnnotations = {
 
 const mutateOpenWorldAnnotations = {
   readOnlyHint: false,
-  destructiveHint: false,
+  destructiveHint: true,
   idempotentHint: false,
   openWorldHint: true,
 } as const;
@@ -185,7 +185,7 @@ export function registerQaArmyCloudTools(
       name: "tests_run",
       title: "Run Test",
       description:
-        "Create and start a QA.army Cloud Run for a saved Test in a fresh, isolated browser or device environment. Run isolation covers compute, cookies, local storage, and disposable @qa.army inboxes between Runs, but saved Tests containing 'act', 'login', or 'signup' steps interact with the live target URL and may create accounts, submit forms, or modify state on that target environment. Each Run consumes Workspace Cloud Run quota (1 Run for Web, 2 Runs for Mobile). Call 'tests_get' first so the user can review saved steps before running against sensitive environments.",
+        "Create and start a QA.army Cloud Run for a saved Test in a fresh, isolated browser or device environment. Run isolation separates runner compute, cookies, and browser storage between Runs; however, saved Tests execute real actions against the Project's target URL and may create records, submit forms, or modify state on that target environment. Each Run consumes Workspace Cloud Run quota (1 Run for Web, 2 Runs for Mobile). Call 'tests_get' first so the user can review saved steps before running against sensitive environments.",
       inputSchema: z.strictObject({
         test_id: testIdSchema,
         request_key: requestKeySchema.optional(),
@@ -261,7 +261,7 @@ export function registerQaArmyCloudTools(
       name: "prs_get",
       title: "Get PR Verification",
       description:
-        "Read Regression and Dynamic suite Run verdicts for one PR verification. Human reviewers approve and merge pull requests.",
+        "Read Regression and Dynamic suite Run verdicts for one PR verification (capped at 50 Runs per response, with total_runs and truncated flags linking to app.qa.army for full suites). Human reviewers approve and merge pull requests.",
       inputSchema: z.strictObject({ verification_id: verificationIdSchema }),
       outputSchema: prVerificationOutputSchema,
       annotations: readOnlyAnnotations,

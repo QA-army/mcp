@@ -159,6 +159,8 @@ describe("QA.army Cloud MCP App Views", () => {
         regression_status: "PASSED",
         dynamic_status: "PASSED",
         runs: [{ run_id: `run_${"4".repeat(32)}`, test_name: "Open Project Integrations", suite: "dynamic", status: "PASSED" }],
+        total_runs: 1,
+        truncated: false,
         app_url: `https://app.qa.army/dashboard/acme/projects/prj_${"2".repeat(32)}/prs/231`,
         human_review_note: "Verification evidence reflects observed Runs on this PR head; human reviewers approve and merge pull requests.",
       },

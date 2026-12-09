@@ -187,8 +187,30 @@ describe("QaArmyApiClient", () => {
       PR_VERIFICATION_ID,
     );
 
+    expect(pr.total_runs).toBe(1);
+    expect(pr.truncated).toBe(false);
     expect(pr.human_review_note).toContain("human reviewers approve and merge");
     expect(JSON.stringify(pr).toLowerCase()).not.toContain("ready to merge");
+  });
+
+  it("caps PR verification runs at 50 and marks truncated when exceeded", () => {
+    const manyRuns = Array.from({ length: 55 }, (_, i) => ({
+      run_id: `run_${String(i).padStart(32, "0")}`,
+      status: "PASSED",
+    }));
+    const pr = normalizePrVerification(
+      {
+        id: PR_VERIFICATION_ID,
+        project_id: PROJECT_ID,
+        status: "COMPLETED",
+        runs: manyRuns,
+        app_url: `https://app.qa.army/dashboard/acme/projects/${PROJECT_ID}/prs/42`,
+      },
+      PR_VERIFICATION_ID,
+    );
+    expect(pr.runs).toHaveLength(50);
+    expect(pr.total_runs).toBe(55);
+    expect(pr.truncated).toBe(true);
   });
 
   it("returns null duration_ms when started_at and duration_ms are absent instead of using resolved_at", async () => {
