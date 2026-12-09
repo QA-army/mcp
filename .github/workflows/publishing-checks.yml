@@ -2,6 +2,9 @@ name: Publishing checks
 
 on:
   pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   pull-requests: write # to comment the report on the pull request
@@ -14,3 +17,4 @@ jobs:
         with:
           api-key: ${{ secrets.MANUFACT_API_KEY }}
           server: 631c5b01-1e19-4d2d-ac70-48dad7076c4d
+          branch: ""
