@@ -44,7 +44,7 @@ describe("QA.army Cloud MCP App Views", () => {
     }
   });
 
-  it("renders Free Tier and Paid plans with border-radius:0", () => {
+  it("renders Workspace entitlement and usage with border-radius:0 and without paid plan promotions", () => {
     mockToolContext = {
       status: "ready",
       toolInput: { workspace_id: `wsp_${"1".repeat(32)}` },
@@ -64,11 +64,6 @@ describe("QA.army Cloud MCP App Views", () => {
         max_concurrent_runs: 2,
         max_fix_draft_prs: 3,
         resets_at: null,
-        paid_plans: [
-          { plan: "Hobby", price_usd_month: 39, runs_per_month: 150, label: "Hobby $39/mo · 150 Runs/mo" },
-          { plan: "Startup", price_usd_month: 149, runs_per_month: 750, label: "Startup $149/mo · 750 Runs/mo" },
-          { plan: "Boost", price_usd_month: 499, runs_per_month: 3000, label: "Boost $499/mo · 3,000 Runs/mo" },
-        ],
       },
     };
 
@@ -76,9 +71,10 @@ describe("QA.army Cloud MCP App Views", () => {
     expect(html).toContain("Acme Workspace");
     expect(html).toContain("94 / 100");
     expect(html).toContain("3 / 10");
-    expect(html).toContain("$39/mo");
-    expect(html).toContain("$149/mo");
-    expect(html).toContain("$499/mo");
+    expect(html).toContain("AUTHORITATIVE");
+    expect(html).not.toContain("$39/mo");
+    expect(html).not.toContain("$149/mo");
+    expect(html).not.toContain("$499/mo");
     expect(html).toContain("border-radius:0");
     expect(html).toContain("Open Workspace on app.qa.army");
   });
@@ -103,9 +99,6 @@ describe("QA.army Cloud MCP App Views", () => {
         max_concurrent_runs: 2,
         max_fix_draft_prs: 3,
         resets_at: null,
-        paid_plans: [
-          { plan: "Hobby", price_usd_month: 39, runs_per_month: 150, label: "Hobby $39/mo · 150 Runs/mo" },
-        ],
       },
     };
 

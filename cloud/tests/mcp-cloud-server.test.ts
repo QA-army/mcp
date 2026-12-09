@@ -232,7 +232,18 @@ describe("QA.army Cloud MCP Server", () => {
     );
     expect(listRes.status).toBe(200);
     const listRpc = await parseMcpResponse(listRes);
-    const tools = ((listRpc.result as { tools: Array<{ name: string; _meta?: Record<string, unknown> }> }).tools);
+    const tools = (
+      listRpc.result as {
+        tools: Array<{
+          name: string;
+          description?: string;
+          annotations?: Record<string, unknown>;
+          inputSchema?: Record<string, unknown>;
+          outputSchema?: Record<string, unknown>;
+          _meta?: Record<string, unknown>;
+        }>;
+      }
+    ).tools;
     expect(tools.map((t) => t.name)).toEqual([
       "workspaces_list",
       "projects_list",
@@ -250,15 +261,49 @@ describe("QA.army Cloud MCP Server", () => {
       "account_free_tier_status",
     ]);
 
+    for (const tool of tools) {
+      expect(typeof tool.annotations?.readOnlyHint).toBe("boolean");
+      expect(typeof tool.annotations?.destructiveHint).toBe("boolean");
+      expect(typeof tool.annotations?.openWorldHint).toBe("boolean");
+    }
+    expect(tools.find((t) => t.name === "tests_run")?.annotations?.openWorldHint).toBe(true);
+    expect(tools.find((t) => t.name === "workspaces_list")?.annotations?.openWorldHint).toBe(false);
+
+    for (const viewToolName of ["runs_get", "prs_get", "account_free_tier_status"]) {
+      const viewTool = tools.find((t) => t.name === viewToolName);
+      expect(viewTool?._meta).toBeDefined();
+      expect(viewTool?._meta?.["openai/toolInvocation"]).toEqual({
+        invoking: expect.any(String),
+        invoked: expect.any(String),
+      });
+    }
+
     const freeTierTool = tools.find((t) => t.name === "account_free_tier_status");
-    expect(freeTierTool?._meta).toBeDefined();
+    const freeTierJson = JSON.stringify(freeTierTool).toLowerCase();
+    expect(freeTierJson).not.toContain("hobby");
+    expect(freeTierJson).not.toContain("startup");
+    expect(freeTierJson).not.toContain("boost");
+    expect(freeTierJson).not.toContain("paid_plans");
+    expect(freeTierJson).not.toContain("$39");
+
+    const testsCreateTool = tools.find((t) => t.name === "tests_create");
+    const testsCreateJson = JSON.stringify(testsCreateTool?.inputSchema);
+    expect(testsCreateJson).toContain("disposable signup/fixture resources");
+    expect(testsCreateJson).toContain("geographic runner region override");
+    expect(testsCreateJson).toContain("QA_ARMY_COGNITO_CODE_V1");
+    expect(testsCreateJson).toContain("deterministic post-step checks");
+
+    const testsRunTool = tools.find((t) => t.name === "tests_run");
+    expect(testsRunTool?.description).toContain("tests_get");
+    expect(testsRunTool?.description).toContain("target environment");
 
     const resourcesRes = await server.fetch(
       mcpRequest({ jsonrpc: "2.0", id: 20, method: "resources/list", params: {} }, token),
     );
     expect(resourcesRes.status).toBe(200);
     const resourcesRpc = await parseMcpResponse(resourcesRes);
-    const resourceUris = ((resourcesRpc.result as { resources: Array<{ uri: string }> }).resources).map((r) => r.uri);
+    const resourcesList = (resourcesRpc.result as { resources: Array<{ uri: string; description?: string }> }).resources;
+    const resourceUris = resourcesList.map((r) => r.uri);
     expect(resourceUris).toEqual(
       expect.arrayContaining([
         expect.stringContaining("free-tier-status"),
@@ -266,6 +311,8 @@ describe("QA.army Cloud MCP Server", () => {
         expect.stringContaining("pr-verification"),
       ]),
     );
+    expect(JSON.stringify(resourcesList).toLowerCase()).not.toContain("hobby");
+    expect(JSON.stringify(resourcesList).toLowerCase()).not.toContain("boost");
 
     const freeTierCall = await server.fetch(
       mcpRequest(

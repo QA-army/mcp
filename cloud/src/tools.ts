@@ -24,12 +24,21 @@ const readOnlyAnnotations = {
   readOnlyHint: true,
   destructiveHint: false,
   idempotentHint: true,
+  openWorldHint: false,
 } as const;
 
-const mutateAnnotations = {
+const mutateClosedAnnotations = {
   readOnlyHint: false,
   destructiveHint: false,
   idempotentHint: false,
+  openWorldHint: false,
+} as const;
+
+const mutateOpenWorldAnnotations = {
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: false,
+  openWorldHint: true,
 } as const;
 
 type CloudCtx = RequestContext<WorkOSOAuthUser, true>;
@@ -115,7 +124,7 @@ export function registerQaArmyCloudTools(
       description: "Create a Web or Mobile Project in one authorized Workspace.",
       inputSchema: projectCreateInputSchema,
       outputSchema: genericRecordOutputSchema,
-      annotations: mutateAnnotations,
+      annotations: mutateClosedAnnotations,
     },
     ({ workspace_id, request_key, ...body }, ctx) =>
       runTool(ctx, (token) =>
@@ -159,7 +168,7 @@ export function registerQaArmyCloudTools(
       description: "Create a durable Test with ordered steps in one authorized Project.",
       inputSchema: testsCreateInputSchema,
       outputSchema: genericRecordOutputSchema,
-      annotations: mutateAnnotations,
+      annotations: mutateClosedAnnotations,
     },
     ({ project_id, request_key, ...body }, ctx) =>
       runTool(ctx, (token) =>
@@ -175,13 +184,14 @@ export function registerQaArmyCloudTools(
     {
       name: "tests_run",
       title: "Run Test",
-      description: "Create and start an isolated QA.army Cloud Run for a saved Test.",
+      description:
+        "Create and start a QA.army Cloud Run for a saved Test in a fresh, isolated browser or device environment. Run isolation covers compute, cookies, local storage, and disposable @qa.army inboxes between Runs, but saved Tests containing 'act', 'login', or 'signup' steps interact with the live target URL and may create accounts, submit forms, or modify state on that target environment. Each Run consumes Workspace Cloud Run quota (1 Run for Web, 2 Runs for Mobile). Call 'tests_get' first so the user can review saved steps before running against sensitive environments.",
       inputSchema: z.strictObject({
         test_id: testIdSchema,
         request_key: requestKeySchema.optional(),
       }),
       outputSchema: runReceiptSchema,
-      annotations: mutateAnnotations,
+      annotations: mutateOpenWorldAnnotations,
     },
     ({ test_id, request_key }, ctx) =>
       runTool(ctx, async (token) => {
@@ -202,6 +212,14 @@ export function registerQaArmyCloudTools(
       inputSchema: z.strictObject({ run_id: runIdSchema }),
       outputSchema: runReceiptSchema,
       annotations: readOnlyAnnotations,
+      _meta: {
+        "openai/toolInvocation": {
+          invoking: "Loading Run verdict…",
+          invoked: "Loaded Run verdict",
+        },
+        "openai/toolInvocation/invoking": "Loading Run verdict…",
+        "openai/toolInvocation/invoked": "Loaded Run verdict",
+      },
       view: {
         name: "run-verdict",
         description: "Displays Run status, step outcomes, duration, immutable evidence metadata, and replay link.",
@@ -247,6 +265,14 @@ export function registerQaArmyCloudTools(
       inputSchema: z.strictObject({ verification_id: verificationIdSchema }),
       outputSchema: prVerificationOutputSchema,
       annotations: readOnlyAnnotations,
+      _meta: {
+        "openai/toolInvocation": {
+          invoking: "Loading PR verification…",
+          invoked: "Loaded PR verification",
+        },
+        "openai/toolInvocation/invoking": "Loading PR verification…",
+        "openai/toolInvocation/invoked": "Loaded PR verification",
+      },
       view: {
         name: "pr-verification",
         description: "Displays Regression and Dynamic PR verification Run verdicts and links to app.qa.army.",
@@ -270,7 +296,7 @@ export function registerQaArmyCloudTools(
         request_key: requestKeySchema.optional(),
       }),
       outputSchema: genericRecordOutputSchema,
-      annotations: mutateAnnotations,
+      annotations: mutateClosedAnnotations,
     },
     ({ project_id, message, persona_id, source, request_key }, ctx) =>
       runTool(ctx, (token) =>
@@ -302,15 +328,23 @@ export function registerQaArmyCloudTools(
   const accountFreeTierStatus = server.tool(
     {
       name: "account_free_tier_status",
-      title: "Account Plan & Free Tier Status",
+      title: "Workspace Entitlement & Usage",
       description:
-        "Check remaining Free plan allowance (10 saved Tests, 100 one-time Cloud Runs) and paid plans (Hobby $39/mo, Startup $149/mo, Boost $499/mo).",
+        "Check the current plan name, saved Test allowance, Cloud Run balance, concurrency limit, and reset date for an authorized QA.army Workspace.",
       inputSchema: z.strictObject({ workspace_id: workspaceIdSchema }),
       outputSchema: freeTierStatusOutputSchema,
       annotations: readOnlyAnnotations,
+      _meta: {
+        "openai/toolInvocation": {
+          invoking: "Checking Workspace usage…",
+          invoked: "Checked Workspace usage",
+        },
+        "openai/toolInvocation/invoking": "Checking Workspace usage…",
+        "openai/toolInvocation/invoked": "Checked Workspace usage",
+      },
       view: {
         name: "free-tier-status",
-        description: "Displays QA.army Free tier usage (10 saved Tests, 100 Cloud Runs) and Hobby, Startup, and Boost plans.",
+        description: "Displays the current QA.army Workspace entitlement, saved Test usage, Cloud Run balance, and concurrency limit.",
         domain: "https://app.qa.army",
         prefersBorder: true,
       },

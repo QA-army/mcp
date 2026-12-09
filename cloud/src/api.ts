@@ -22,11 +22,6 @@ export const CANONICAL_FREE_TIER = Object.freeze({
   includedRunsLimit: 100,
   maxConcurrentRuns: 2,
   maxFixDraftPrs: 3,
-  paidPlans: [
-    { plan: "Hobby" as const, price_usd_month: 39, runs_per_month: 150, label: "Hobby $39/mo · 150 Runs/mo" },
-    { plan: "Startup" as const, price_usd_month: 149, runs_per_month: 750, label: "Startup $149/mo · 750 Runs/mo" },
-    { plan: "Boost" as const, price_usd_month: 499, runs_per_month: 3_000, label: "Boost $499/mo · 3,000 Runs/mo" },
-  ],
 });
 
 const LOCALHOST_NAMES = new Set(["localhost", "127.0.0.1", "[::1]"]);
@@ -387,7 +382,6 @@ export function normalizeFreeTierStatus(
     max_concurrent_runs: (usage ? readNonNegInt(usage.max_concurrent_runs) : undefined) ?? CANONICAL_FREE_TIER.maxConcurrentRuns,
     max_fix_draft_prs: (usage ? readNonNegInt(usage.max_fix_draft_prs) : undefined) ?? CANONICAL_FREE_TIER.maxFixDraftPrs,
     resets_at: resetsAt,
-    paid_plans: [...CANONICAL_FREE_TIER.paidPlans],
   });
 }
 
