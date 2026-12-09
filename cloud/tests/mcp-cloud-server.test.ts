@@ -267,6 +267,7 @@ describe("QA.army Cloud MCP Server", () => {
       expect(typeof tool.annotations?.openWorldHint).toBe("boolean");
     }
     expect(tools.find((t) => t.name === "tests_run")?.annotations?.openWorldHint).toBe(true);
+    expect(tools.find((t) => t.name === "tests_run")?.annotations?.destructiveHint).toBe(true);
     expect(tools.find((t) => t.name === "workspaces_list")?.annotations?.openWorldHint).toBe(false);
 
     for (const viewToolName of ["runs_get", "prs_get", "account_free_tier_status"]) {
@@ -290,12 +291,15 @@ describe("QA.army Cloud MCP Server", () => {
     const testsCreateJson = JSON.stringify(testsCreateTool?.inputSchema);
     expect(testsCreateJson).toContain("disposable signup/fixture resources");
     expect(testsCreateJson).toContain("geographic runner region override");
-    expect(testsCreateJson).toContain("QA_ARMY_COGNITO_CODE_V1");
     expect(testsCreateJson).toContain("deterministic post-step checks");
+    expect(testsCreateJson).not.toContain("verify_otp");
+    expect(testsCreateJson).not.toContain("verify_link");
+    expect(testsCreateJson).not.toContain("mail_profile");
 
     const testsRunTool = tools.find((t) => t.name === "tests_run");
     expect(testsRunTool?.description).toContain("tests_get");
     expect(testsRunTool?.description).toContain("target environment");
+    expect(testsRunTool?.description).not.toContain("@qa.army");
 
     const resourcesRes = await server.fetch(
       mcpRequest({ jsonrpc: "2.0", id: 20, method: "resources/list", params: {} }, token),

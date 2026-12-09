@@ -110,7 +110,9 @@ export const prVerificationOutputSchema = z.object({
   repository: z.string().nullable().optional(),
   regression_status: z.string().nullable().optional(),
   dynamic_status: z.string().nullable().optional(),
-  runs: z.array(prRunSummarySchema),
+  runs: z.array(prRunSummarySchema).max(50),
+  total_runs: z.number().int().nonnegative(),
+  truncated: z.boolean(),
   app_url: z.url(),
   human_review_note: z.string(),
 });
@@ -147,10 +149,7 @@ const stepFields = {
 };
 const protectedStepFields = {
   ...stepFields,
-  account_id: accountIdSchema
-    .nullable()
-    .optional()
-    .describe("Test Account ID (tac_<32 hex>) used for credentialed or disposable-inbox steps; required when enabled."),
+  account_id: accountIdSchema.describe("Required Test Account ID (tac_<32 hex>) used for credentialed steps."),
 };
 const verificationSchema = z.strictObject({
   expectation: z
@@ -184,69 +183,34 @@ const verificationSchema = z.strictObject({
 });
 const httpsUrl = z.url().max(2048).regex(/^https:\/\//);
 const labelSchema = z.string().min(1).max(150);
-const mailFields = {
-  sender: z.email().max(150).describe("Expected verification email sender address."),
-  subject: labelSchema.describe("Expected subject substring matching the verification email."),
-  success_text: labelSchema.describe("Visible UI text confirming verification succeeded on the target page."),
-};
 
-export const testStepSchema = z
-  .discriminatedUnion("type", [
-    z.strictObject({
-      ...stepFields,
-      type: z.literal("act").describe("Interactive browser or device action executed against the target URL (may submit forms or mutate target state)."),
-      account_id: z.null().optional(),
-      verification: verificationSchema.optional().describe("Optional post-action verification expectation and deterministic checks."),
+export const testStepSchema = z.discriminatedUnion("type", [
+  z.strictObject({
+    ...stepFields,
+    type: z.literal("act").describe("Interactive browser or device action executed against the target URL (may submit forms or mutate target state)."),
+    account_id: z.null().optional(),
+    verification: verificationSchema.optional().describe("Optional post-action verification expectation and deterministic checks."),
+  }),
+  z.strictObject({
+    ...stepFields,
+    type: z.enum(["assert", "files", "screenshot", "microphone"]).describe("Non-navigation check, file upload, screenshot capture, or microphone prompt step."),
+    account_id: z.null().optional(),
+  }),
+  z.strictObject({
+    ...protectedStepFields,
+    type: z.literal("login").describe("Sign-in step using the assigned Test Account (tac_<32 hex>) on the target app."),
+  }),
+  z.strictObject({
+    ...protectedStepFields,
+    type: z.literal("signup").describe("Account signup test step targeting the configured signup URL using the assigned Test Account (tac_<32 hex>)."),
+    onboarding: z.strictObject({
+      url: httpsUrl.describe("HTTPS signup URL on the target application."),
+      email_label: labelSchema.describe("Accessible label of the email input field."),
+      password_label: labelSchema.describe("Accessible label of the password input field."),
+      submit_label: labelSchema.describe("Accessible label of the signup submit button."),
     }),
-    z.strictObject({
-      ...stepFields,
-      type: z.enum(["assert", "files", "screenshot", "microphone"]).describe("Non-navigation check, file upload, screenshot capture, or microphone prompt step."),
-      account_id: z.null().optional(),
-    }),
-    z.strictObject({
-      ...protectedStepFields,
-      type: z.literal("login").describe("Sign-in step using an assigned Test Account on the target app."),
-    }),
-    z.strictObject({
-      ...protectedStepFields,
-      type: z.literal("signup").describe("Account registration step executing signup flows against the target URL using a Test Account or disposable @qa.army address."),
-      onboarding: z.strictObject({
-        url: httpsUrl.describe("HTTPS signup URL on the target application."),
-        email_label: labelSchema.describe("Accessible label of the email input field."),
-        password_label: labelSchema.describe("Accessible label of the password input field."),
-        submit_label: labelSchema.describe("Accessible label of the signup submit button."),
-      }),
-    }),
-    z.strictObject({
-      ...protectedStepFields,
-      type: z.literal("verify_otp").describe("Email one-time passcode verification step reading from the Test Account's disposable @qa.army inbox."),
-      onboarding: z.strictObject({
-        ...mailFields,
-        url: httpsUrl.describe("HTTPS OTP verification page URL."),
-        code_label: labelSchema.describe("Accessible label of the OTP code input field."),
-        submit_label: labelSchema.describe("Accessible label of the OTP submit button."),
-        mail_profile: z
-          .enum(["VERIFICATION_MARKER_V1", "QA_ARMY_COGNITO_CODE_V1"])
-          .describe("Email parser profile: 'QA_ARMY_COGNITO_CODE_V1' for AWS Cognito 6-digit code emails; 'VERIFICATION_MARKER_V1' for generic app verification emails containing an OTP marker."),
-      }),
-    }),
-    z.strictObject({
-      ...protectedStepFields,
-      type: z.literal("verify_link").describe("Email verification-link click step reading from the Test Account's disposable @qa.army inbox."),
-      onboarding: z.strictObject({
-        ...mailFields,
-        origin: httpsUrl.describe("Expected HTTPS origin of the verification link."),
-        path: z.string().max(1000).regex(/^\/[A-Za-z0-9/_-]*$/).describe("Expected path prefix of the verification link (must start with '/')."),
-        mail_profile: z
-          .literal("VERIFICATION_MARKER_V1")
-          .describe("Email parser profile for verification-link extraction. Only 'VERIFICATION_MARKER_V1' is supported for verify_link."),
-      }),
-    }),
-  ])
-  .refine(
-    (step) => !step.enabled || !["login", "signup", "verify_otp", "verify_link"].includes(step.type) || !!step.account_id,
-    { path: ["account_id"], message: "Enabled protected steps require an assigned Test Account" },
-  );
+  }),
+]);
 
 export const testsCreateInputSchema = z.strictObject({
   project_id: projectIdSchema,

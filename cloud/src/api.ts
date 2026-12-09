@@ -385,6 +385,8 @@ export function normalizeFreeTierStatus(
   });
 }
 
+const MAX_PR_VERIFICATION_RUNS = 50;
+
 export function normalizePrVerification(
   payload: Readonly<Record<string, unknown>>,
   fallbackId: string,
@@ -431,6 +433,9 @@ export function normalizePrVerification(
       ? recordObj.app_url
       : `${APP_ORIGIN}/dashboard`;
 
+  const totalRuns = runs.length;
+  const boundedRuns = runs.slice(0, MAX_PR_VERIFICATION_RUNS);
+
   return prVerificationOutputSchema.parse({
     id,
     project_id: projectId,
@@ -441,7 +446,9 @@ export function normalizePrVerification(
     repository: typeof recordObj.repository === "string" ? recordObj.repository : null,
     regression_status: typeof recordObj.regression_status === "string" ? recordObj.regression_status : null,
     dynamic_status: typeof recordObj.dynamic_status === "string" ? recordObj.dynamic_status : null,
-    runs,
+    runs: boundedRuns,
+    total_runs: totalRuns,
+    truncated: totalRuns > MAX_PR_VERIFICATION_RUNS,
     app_url: appUrl,
     human_review_note: "Verification evidence reflects observed Runs on this PR head; human reviewers approve and merge pull requests.",
   });
