@@ -1,8 +1,25 @@
 # QA.army MCP
 
-An MCP (`stdio`) server built by [Perirun](https://perirun.com) for the canonical [QA.army](https://www.qa.army/) REST API: Workspaces, Projects, members, invitations, Test Groups, Tests, PR verifications, and Run lifecycle operations. It connects Claude Code, Codex, Cursor, Windsurf, and other MCP hosts directly to QA.army while owning zero execution or tenant policy. MIT licensed.
+Official Model Context Protocol (MCP) interfaces built by [Perirun](https://perirun.com) for [QA.army](https://www.qa.army/), connecting ChatGPT, Claude, Grok, Cursor, VS Code, Claude Code, Codex, Windsurf, and other MCP hosts directly to QA.army Workspaces, Projects, Test Groups, Tests, PR verifications, Runs, and QA signals. MIT licensed.
 
-## Develop and run
+## Hosted OAuth MCP (`https://mcp.qa.army/mcp`)
+
+Connect directly over Streamable HTTP with interactive QA.army OAuth 2.1 sign-in (account-scoped across all Workspaces you belong to):
+
+- **Endpoint URL:** `https://mcp.qa.army/mcp`
+- **Claude Code:**
+  ```sh
+  claude mcp add --transport http qa-army https://mcp.qa.army/mcp
+  ```
+- **Codex:**
+  ```sh
+  codex mcp add qa-army --url https://mcp.qa.army/mcp
+  ```
+- **Cursor / VS Code / ChatGPT / Claude / Grok custom connectors:** Point your client or custom OAuth MCP connector at `https://mcp.qa.army/mcp` and sign in with your QA.army account.
+
+See [`cloud/README.md`](cloud/README.md) for hosted server architecture and interactive MCP App views.
+
+## Local `stdio` adapter (`npm ci && npm run validate`)
 
 Node.js 22+:
 
@@ -34,7 +51,7 @@ key, then the native claimed WorkOS identity. Register once with
 keeps access tokens in memory, and uses the CLI's assertion exchange and rotating
 refresh implementation. Native credentials are sent only to the canonical API
 origin. No token export or second login is required.
-The compatibility binary is `venkat-mcp`. Reserve stdout for MCP. Never print or persist tokens. Hosted MCP connections and a separate MCP browser sign-in are unavailable.
+The compatibility binary is `venkat-mcp`. Reserve stdout for MCP. Never print or persist tokens. For browser-based OAuth setup without installing a local package, connect to the hosted endpoint `https://mcp.qa.army/mcp`.
 
 Read [SOUL.md](SOUL.md) and [AGENTS.md](AGENTS.md). Keep tool schemas aligned with supported platform/CLI behavior and pass Linux, macOS, and Windows CI.
 
@@ -75,8 +92,7 @@ A review link is navigation for a human; this tool does not approve, merge,
 start a Run or establish merge readiness. API errors remain errors, including
 when the endpoint is unavailable or the credential lacks permission.
 
-This source addition requires the matching server endpoint and a released client.
-It does not add a hosted MCP connection for an iPhone; transport remains stdio.
+This source addition requires the matching server endpoint and a released client. The `qa-army-mcp` / `venkat-mcp` local binary remains `stdio`; use `https://mcp.qa.army/mcp` for hosted Streamable HTTP access.
 
 ## Product memory
 

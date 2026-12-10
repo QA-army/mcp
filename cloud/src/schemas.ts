@@ -132,8 +132,17 @@ export const projectCreateInputSchema = z.discriminatedUnion("type", [
     description: z.string().max(1000).nullable().optional(),
     type: z.literal("mobile"),
     target: z.strictObject({
-      app_name: z.string().min(1).max(100),
-      binary_filename: z.string().max(255).nullable().optional(),
+      app_name: z
+        .string()
+        .min(1)
+        .max(100)
+        .describe("Human-readable display name of the mobile app (for example, 'Acme Shop Android' or 'Acme Shop iOS')."),
+      binary_filename: z
+        .string()
+        .max(255)
+        .nullable()
+        .optional()
+        .describe("Optional filename label of the build archive associated with app_name (for example, 'acme-shop-release.apk' or 'AcmeShop.app.zip'). Stored as descriptive Project metadata; upload or register the actual build artifact separately before running a Mobile Test."),
     }),
     request_key: requestKeySchema.optional(),
   }),
