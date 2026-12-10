@@ -268,7 +268,21 @@ describe("QA.army Cloud MCP Server", () => {
     }
     expect(tools.find((t) => t.name === "tests_run")?.annotations?.openWorldHint).toBe(true);
     expect(tools.find((t) => t.name === "tests_run")?.annotations?.destructiveHint).toBe(true);
+    expect(tools.find((t) => t.name === "signals_send")?.annotations?.openWorldHint).toBe(true);
+    expect(tools.find((t) => t.name === "signals_send")?.annotations?.destructiveHint).toBe(true);
     expect(tools.find((t) => t.name === "workspaces_list")?.annotations?.openWorldHint).toBe(false);
+
+    const signalsSendTool = tools.find((t) => t.name === "signals_send");
+    expect(signalsSendTool?.description).toContain("asynchronous QA.army Scout investigation");
+    expect(signalsSendTool?.description).toContain("Cloud Run quota");
+    const signalsSendJson = JSON.stringify(signalsSendTool?.inputSchema);
+    expect(signalsSendJson).toContain("Optional saved Project Persona ID");
+    expect(signalsSendJson).toContain("Optional signal origin label");
+
+    const projectsCreateTool = tools.find((t) => t.name === "projects_create");
+    const projectsCreateJson = JSON.stringify(projectsCreateTool?.inputSchema);
+    expect(projectsCreateJson).toContain("Human-readable display name of the mobile app");
+    expect(projectsCreateJson).toContain("Stored as descriptive Project metadata");
 
     for (const viewToolName of ["runs_get", "prs_get", "account_free_tier_status"]) {
       const viewTool = tools.find((t) => t.name === viewToolName);
@@ -299,6 +313,7 @@ describe("QA.army Cloud MCP Server", () => {
     const testsRunTool = tools.find((t) => t.name === "tests_run");
     expect(testsRunTool?.description).toContain("tests_get");
     expect(testsRunTool?.description).toContain("target environment");
+    expect(testsRunTool?.description).toContain("ephemeral_created_resource_cleanup");
     expect(testsRunTool?.description).not.toContain("@qa.army");
 
     const resourcesRes = await server.fetch(

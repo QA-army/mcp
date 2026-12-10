@@ -185,7 +185,7 @@ export function registerQaArmyCloudTools(
       name: "tests_run",
       title: "Run Test",
       description:
-        "Create and start a QA.army Cloud Run for a saved Test in a fresh, isolated browser or device environment. Run isolation separates runner compute, cookies, and browser storage between Runs; however, saved Tests execute real actions against the Project's target URL and may create records, submit forms, or modify state on that target environment. Each Run consumes Workspace Cloud Run quota (1 Run for Web, 2 Runs for Mobile). Call 'tests_get' first so the user can review saved steps before running against sensitive environments.",
+        "Create and start a QA.army Cloud Run for a saved Test in a fresh, isolated browser or device environment. Run isolation separates runner compute, cookies, and browser storage between Runs; however, saved Tests execute real actions against the Project's target URL and may create records, submit forms, or modify state on that target environment. If the saved Test has ephemeral_created_resource_cleanup enabled, completing the Run also removes disposable signup or fixture resources created during that Run. Each Run consumes Workspace Cloud Run quota (1 Run for Web, 2 Runs for Mobile). Call 'tests_get' first so the user can review saved steps before running against sensitive environments.",
       inputSchema: z.strictObject({
         test_id: testIdSchema,
         request_key: requestKeySchema.optional(),
@@ -287,16 +287,28 @@ export function registerQaArmyCloudTools(
     {
       name: "signals_send",
       title: "Send QA Signal",
-      description: "Send a production error, telemetry anomaly, or QA signal for autonomous reproduction in a Project.",
+      description:
+        "Send a production error, telemetry anomaly, or QA signal to queue an asynchronous QA.army Scout investigation for an authorized Project (subject to the Workspace daily signal cap and consecutive-failure circuit breaker). Reproduction investigations may navigate or interact with the Project's target URL and consume Workspace Cloud Run quota when triggered Runs execute. Confirm with the user before submitting signals for sensitive environments.",
       inputSchema: z.strictObject({
         project_id: projectIdSchema,
-        message: z.string().min(1).max(4000),
-        persona_id: personaIdSchema.optional(),
-        source: z.string().min(1).max(120).optional(),
+        message: z
+          .string()
+          .min(1)
+          .max(4000)
+          .describe("Production error, telemetry anomaly, or bug description to investigate (1-4000 characters)."),
+        persona_id: personaIdSchema
+          .optional()
+          .describe("Optional saved Project Persona ID (per_<32 hex>) whose journey instructions guide the Scout investigation."),
+        source: z
+          .string()
+          .min(1)
+          .max(120)
+          .optional()
+          .describe("Optional signal origin label identifying where the event came from (for example, 'sentry', 'posthog', 'datadog', or 'manual')."),
         request_key: requestKeySchema.optional(),
       }),
       outputSchema: genericRecordOutputSchema,
-      annotations: mutateClosedAnnotations,
+      annotations: mutateOpenWorldAnnotations,
     },
     ({ project_id, message, persona_id, source, request_key }, ctx) =>
       runTool(ctx, (token) =>
