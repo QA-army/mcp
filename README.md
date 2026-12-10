@@ -1,6 +1,6 @@
 # QA.army MCP
 
-Official Model Context Protocol (MCP) interfaces built by [Perirun](https://perirun.com) for [QA.army](https://www.qa.army/), connecting ChatGPT, Claude, Grok, Cursor, VS Code, Claude Code, Codex, Windsurf, and other MCP hosts directly to QA.army Workspaces, Projects, Test Groups, Tests, PR verifications, Runs, and QA signals. MIT licensed.
+Official Model Context Protocol (MCP) interfaces built by [Perirun](https://perirun.com) for [QA.army](https://www.qa.army/), connecting ChatGPT, Claude, Perplexity, Grok, Muse, Cursor, VS Code, Claude Code, Codex, and other MCP hosts directly to QA.army Workspaces, Projects, Test Groups, Tests, PR verifications, Runs, and QA signals. MIT licensed.
 
 ## Hosted OAuth MCP (`https://mcp.qa.army/mcp`)
 
@@ -15,7 +15,7 @@ Connect directly over Streamable HTTP with interactive QA.army OAuth 2.1 sign-in
   ```sh
   codex mcp add qa-army --url https://mcp.qa.army/mcp
   ```
-- **Cursor / VS Code / ChatGPT / Claude / Grok custom connectors:** Point your client or custom OAuth MCP connector at `https://mcp.qa.army/mcp` and sign in with your QA.army account.
+- **Cursor / VS Code / ChatGPT / Claude / Perplexity / Grok / Muse custom connectors:** Point your client or custom OAuth MCP connector at `https://mcp.qa.army/mcp` and sign in with your QA.army account.
 
 See [`cloud/README.md`](cloud/README.md) for hosted server architecture and interactive MCP App views.
 
