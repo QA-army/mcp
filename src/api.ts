@@ -11,6 +11,7 @@ export interface RunReceipt {
   readonly context_schema_version: 1 | 2 | 3 | 4 | 5;
   readonly test_version?: number | null;
   readonly journey?: Readonly<Record<string, unknown>>;
+  readonly handoff?: Readonly<Record<string, unknown>>;
   readonly context_hash: string;
   readonly resolved_at: string;
   readonly cancellation_requested_at: string | null;
@@ -94,6 +95,7 @@ function parseRun(value: unknown): RunReceipt {
     context_schema_version: run.context_schema_version, context_hash: hash,
     ...(run.test_version !== undefined ? {test_version: frozenTestVersion(run.test_version)} : {}),
     ...(run.journey ? {journey:record(run.journey)} : {}),
+    ...(run.handoff && typeof run.handoff === "object" && !Array.isArray(run.handoff) ? { handoff: record(run.handoff) } : {}),
     resolved_at: string(run.resolved_at),
     cancellation_requested_at: nullableString(run.cancellation_requested_at),
     completed_at: nullableString(run.completed_at), outcome_summary: nullableString(run.outcome_summary),
