@@ -173,7 +173,7 @@ describe("QA.army MCP Run parity", () => {
       "workspaces.list", "workspaces.create", "workspaces.get", "workspaces.update",
       "projects.list", "projects.create", "members.list", "invitations.create",
       "groups.run", "groups.list", "groups.create", "groups.get", "groups.update",
-      "tests.list", "tests.create", "tests.get", "tests.update", "tests.archive",
+      "tests.list", "tests.create", "tests.get", "tests.update", "tests.archive", "tests.handoff_preview", "tests.handoff_mappings",
       "runs.list", "runs.create", "runs.get", "runs.start", "runs.watch", "runs.evidence", "runs.cancel",
       "billing.free_tier_check", "auth.claim_card", "integrations.connect_card",
       "signals.send", "signals.list",
@@ -360,6 +360,38 @@ describe("QA.army MCP Run parity", () => {
     const listed = await client.callTool({ name: "signals.list", arguments: { project_id: project } });
     expect(listed.isError).not.toBe(true);
     expect(String(request.mock.calls[1]?.[0])).toBe(`https://api.qa.army/v1/projects/${project}/signals`);
+  });
+
+  it("exposes read-only tests.handoff_preview and tests.handoff_mappings", async () => {
+    const testId = `tst_${"4".repeat(32)}`;
+    const sourceTestId = `tst_${"5".repeat(32)}`;
+    const request = vi.fn<typeof fetch>(async (url) => {
+      if (String(url).endsWith("/handoff-preview")) {
+        return new Response(JSON.stringify({ status: "RESOLVED", summary: "Reuses Setup, Steps 1-2." }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ consumer_test_id: testId, mappings: [] }), { status: 200 });
+    });
+    const server = createVenkatMcpServer({ baseUrl: "https://api.qa.army", accessToken: "token", request });
+    const client = new Client({ name: "handoff-test", version: "1.0.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport); await client.connect(clientTransport);
+    open.push(client, server);
+
+    const preview = await client.callTool({
+      name: "tests.handoff_preview",
+      arguments: { test_id: testId, source_test_id: sourceTestId, version: 3 },
+    });
+    expect(preview.isError).not.toBe(true);
+    expect(String(request.mock.calls[0]?.[0])).toBe(`https://api.qa.army/v1/tests/${testId}/handoff-preview`);
+    expect(request.mock.calls[0]?.[1]?.headers).toMatchObject({ "if-match": "3" });
+    expect(JSON.parse(String(request.mock.calls[0]?.[1]?.body))).toEqual({ source_test_id: sourceTestId });
+
+    const mappings = await client.callTool({
+      name: "tests.handoff_mappings",
+      arguments: { test_id: testId },
+    });
+    expect(mappings.isError).not.toBe(true);
+    expect(String(request.mock.calls[1]?.[0])).toBe(`https://api.qa.army/v1/tests/${testId}/handoff-mappings`);
   });
 });
 

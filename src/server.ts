@@ -193,6 +193,25 @@ export function createVenkatMcpServer(options: VenkatMcpOptions) {
     inputSchema: z.object({ test_id: testId, version }), outputSchema: genericOutput,
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
   }, async ({ test_id, version: current }) => result(() => api.operation(`/v1/tests/${encodeURIComponent(test_id)}`, "DELETE", undefined, current)));
+  server.registerTool("tests.handoff_preview", {
+    description: "Preview resolved or blocked 1-hop verified step reuse for a saved Test (zero Runs charged).",
+    inputSchema: z.strictObject({
+      test_id: testId,
+      source_test_id: testId.optional(),
+      mode: z.enum(["REUSED_EXISTING_STATE", "EXECUTED_SOURCE_PREFIX"]).optional(),
+      force_replan: z.boolean().optional(),
+      version: version.optional(),
+    }),
+    outputSchema: genericOutput,
+    annotations: readOnly,
+  }, async ({ test_id, version: expectedVersion, ...body }) =>
+    result(() => api.operation(`/v1/tests/${encodeURIComponent(test_id)}/handoff-preview`, "POST", body, expectedVersion)));
+  server.registerTool("tests.handoff_mappings", {
+    description: "List persisted 1-hop step-handoff mappings for a consumer Test (zero Runs charged).",
+    inputSchema: z.strictObject({ test_id: testId }),
+    outputSchema: genericOutput,
+    annotations: readOnly,
+  }, async ({ test_id }) => result(() => api.operation(`/v1/tests/${encodeURIComponent(test_id)}/handoff-mappings`)));
   server.registerTool("runs.list", {
     description: "List authorized Runs for one Test. Filter manual evidence or deployment/PR evidence with trigger; omit it for all Runs. Preserve the filter when paging.",
     inputSchema: z.strictObject({
