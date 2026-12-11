@@ -177,6 +177,7 @@ describe("QA.army MCP Run parity", () => {
       "runs.list", "runs.create", "runs.get", "runs.start", "runs.watch", "runs.evidence", "runs.cancel",
       "billing.free_tier_check", "auth.claim_card", "integrations.connect_card",
       "signals.send", "signals.list",
+      "bugs.list", "bugs.get", "bugs.triage", "bugs.fix", "bugs.settings",
     ]);
     const result = await client.callTool({
       name: "runs.create", arguments: { test_id: `tst_${"4".repeat(32)}` },
@@ -392,6 +393,51 @@ describe("QA.army MCP Run parity", () => {
     });
     expect(mappings.isError).not.toBe(true);
     expect(String(request.mock.calls[1]?.[0])).toBe(`https://api.qa.army/v1/tests/${testId}/handoff-mappings`);
+  });
+
+  it("exposes bugs.list, bugs.get, bugs.triage, bugs.fix, and bugs.settings with Idempotency-Key forwarding", async () => {
+    const project = `prj_${"3".repeat(32)}`;
+    const fixWorkflowId = `verified-fix-fix_${"9".repeat(32)}`;
+    const request = vi.fn<typeof fetch>(async (url) => {
+      if (String(url).endsWith("/fix")) {
+        return new Response(JSON.stringify({ fixJobId: `fix_${"9".repeat(32)}`, workflowId: fixWorkflowId, status: "WORKFLOW_STARTED" }), { status: 202 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    const server = createVenkatMcpServer({ baseUrl: "https://api.qa.army", accessToken: "token", request });
+    const client = new Client({ name: "bugs-test", version: "1.0.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport); await client.connect(clientTransport);
+    open.push(client, server);
+
+    const listed = await client.callTool({ name: "bugs.list", arguments: { project_id: project, state_group: "TRIAGE", category: "MEMORY" } });
+    const fetched = await client.callTool({ name: "bugs.get", arguments: { project_id: project, bug_id: "QAW-12" } });
+    const triaged = await client.callTool({ name: "bugs.triage", arguments: { project_id: project, bug_id: "QAW-12", action: "accept", severity: "P0" } });
+    const fixed = await client.callTool({ name: "bugs.fix", arguments: { project_id: project, bug_id: "QAW-12", request_key: "mcp-fix-key-1234", target_mode: "DEFAULT_BRANCH" } });
+    const settings = await client.callTool({
+      name: "bugs.settings",
+      arguments: { project_id: project, continue_on_assertion_failure: true, auto_fix_p0_p1_pr_regressions: false },
+    });
+
+    expect(listed.isError).not.toBe(true);
+    expect(fetched.isError).not.toBe(true);
+    expect(triaged.isError).not.toBe(true);
+    expect(fixed.isError).not.toBe(true);
+    expect(settings.isError).not.toBe(true);
+
+    expect(String(request.mock.calls[0]?.[0])).toBe(`https://api.qa.army/v1/projects/${project}/bugs?stateGroup=TRIAGE&category=MEMORY`);
+    expect(String(request.mock.calls[1]?.[0])).toBe(`https://api.qa.army/v1/projects/${project}/bugs/QAW-12`);
+    expect(request.mock.calls[2]?.[1]?.method).toBe("PATCH");
+    expect(JSON.parse(String(request.mock.calls[2]?.[1]?.body))).toEqual({ action: "accept", severity: "P0" });
+    expect(request.mock.calls[3]?.[1]?.method).toBe("POST");
+    expect(request.mock.calls[3]?.[1]?.headers).toMatchObject({ "idempotency-key": "mcp-fix-key-1234" });
+    expect(JSON.parse(String(request.mock.calls[3]?.[1]?.body))).toEqual({ targetMode: "DEFAULT_BRANCH" });
+    expect((fixed.structuredContent as Record<string, unknown>)?.workflowId).toBe(fixWorkflowId);
+    expect(String(request.mock.calls[4]?.[0])).toBe(`https://api.qa.army/v1/projects/${project}/settings/bugs`);
+    expect(JSON.parse(String(request.mock.calls[4]?.[1]?.body))).toEqual({
+      continueOnAssertionFailure: true,
+      autoFixP0P1PrRegressions: false,
+    });
   });
 });
 
