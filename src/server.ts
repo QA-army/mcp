@@ -394,6 +394,103 @@ export function createVenkatMcpServer(options: VenkatMcpOptions) {
     annotations: readOnly,
   }, async ({ project_id }) => result(() => api.operation(`/v1/projects/${encodeURIComponent(project_id)}/signals`)));
 
+  const bugRef = z.string().regex(/^(?:bug_[a-f0-9]{32}|[A-Z0-9]{2,8}-[1-9][0-9]*)$/).describe("Bug ID (bug_<hex32>) or project key (e.g. QAW-12).");
+  server.registerTool("bugs.list", {
+    description: "List deduplicated Project bugs (functional assertions, latency/INP regressions, memory growth, HTTP 5xx, uncaught exceptions) and bug/execution settings.",
+    inputSchema: z.strictObject({
+      project_id: projectId,
+      state_group: z.enum(["TRIAGE", "OPEN", "FIXING", "DRAFT_PR", "RESOLVED", "IGNORED"]).optional(),
+      category: z.enum(["FUNCTIONAL", "LATENCY_CPU", "MEMORY", "CONSOLE_5XX"]).optional(),
+      severity: z.enum(["P0", "P1", "P2", "P3"]).optional(),
+    }),
+    outputSchema: genericOutput,
+    annotations: readOnly,
+  }, async ({ project_id, state_group, category, severity }) => result(() => {
+    const qs = new URLSearchParams();
+    if (state_group) qs.set("stateGroup", state_group);
+    if (category) qs.set("category", category);
+    if (severity) qs.set("severity", severity);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return api.operation(`/v1/projects/${encodeURIComponent(project_id)}/bugs${suffix}`);
+  }));
+
+  server.registerTool("bugs.get", {
+    description: "Read a single Project bug with full performance/memory telemetry, captured log lines, replay timestamp offset, and occurrences.",
+    inputSchema: z.strictObject({
+      project_id: projectId,
+      bug_id: bugRef,
+    }),
+    outputSchema: genericOutput,
+    annotations: readOnly,
+  }, async ({ project_id, bug_id }) => result(() =>
+    api.operation(`/v1/projects/${encodeURIComponent(project_id)}/bugs/${encodeURIComponent(bug_id)}`),
+  ));
+
+  server.registerTool("bugs.triage", {
+    description: "Transition a Project bug across Plane-style workflow lanes (accept, ignore, snooze, mark_duplicate, resolve, reopen) or update severity.",
+    inputSchema: z.strictObject({
+      project_id: projectId,
+      bug_id: bugRef,
+      action: z.enum(["accept", "ignore", "snooze", "mark_duplicate", "resolve", "reopen"]),
+      severity: z.enum(["P0", "P1", "P2", "P3"]).optional(),
+      snoozed_until: z.string().optional(),
+      duplicate_of_bug_id: z.string().regex(/^bug_[a-f0-9]{32}$/).optional(),
+    }),
+    outputSchema: genericOutput,
+    annotations: mutate,
+  }, async ({ project_id, bug_id, action, severity, snoozed_until, duplicate_of_bug_id }) => result(() =>
+    api.operation(
+      `/v1/projects/${encodeURIComponent(project_id)}/bugs/${encodeURIComponent(bug_id)}`,
+      "PATCH",
+      {
+        action,
+        ...(severity ? { severity } : {}),
+        ...(snoozed_until ? { snoozedUntil: snoozed_until } : {}),
+        ...(duplicate_of_bug_id ? { duplicateOfBugId: duplicate_of_bug_id } : {}),
+      },
+    ),
+  ));
+
+  server.registerTool("bugs.fix", {
+    description: "Launch a Temporal DraftFixPrWorkflow for a Project bug (targeting either PR_HEAD or DEFAULT_BRANCH). Returns fixJobId, workflowId, and WORKFLOW_STARTED immediately.",
+    inputSchema: z.strictObject({
+      project_id: projectId,
+      bug_id: bugRef,
+      request_key: requestKey,
+      target_mode: z.enum(["PR_HEAD", "DEFAULT_BRANCH"]).optional(),
+    }),
+    outputSchema: genericOutput,
+    annotations: mutate,
+  }, async ({ project_id, bug_id, request_key, target_mode }) => result(() =>
+    api.operation(
+      `/v1/projects/${encodeURIComponent(project_id)}/bugs/${encodeURIComponent(bug_id)}/fix`,
+      "POST",
+      target_mode ? { targetMode: target_mode } : {},
+      undefined,
+      request_key,
+    ),
+  ));
+
+  server.registerTool("bugs.settings", {
+    description: "Configure per-Project bug and execution behavior: continueOnAssertionFailure (soft checkpoints, default false) and autoFixP0P1PrRegressions (default false).",
+    inputSchema: z.strictObject({
+      project_id: projectId,
+      continue_on_assertion_failure: z.boolean(),
+      auto_fix_p0_p1_pr_regressions: z.boolean(),
+    }),
+    outputSchema: genericOutput,
+    annotations: mutate,
+  }, async ({ project_id, continue_on_assertion_failure, auto_fix_p0_p1_pr_regressions }) => result(() =>
+    api.operation(
+      `/v1/projects/${encodeURIComponent(project_id)}/settings/bugs`,
+      "PATCH",
+      {
+        continueOnAssertionFailure: continue_on_assertion_failure,
+        autoFixP0P1PrRegressions: auto_fix_p0_p1_pr_regressions,
+      },
+    ),
+  ));
+
   return server;
 }
 
