@@ -59,10 +59,12 @@ Read [SOUL.md](SOUL.md) and [AGENTS.md](AGENTS.md). Keep tool schemas aligned wi
 
 | Target | Surface | Role of `QA-army/mcp` | Status |
 | --- | --- | --- | --- |
-| **Rung 1–3 — QA.army Cloud** | `https://api.qa.army` ([www.qa.army](https://www.qa.army/pricing)) | Default target today (`$0` Free: **10 saved Tests + 100 one-time Runs**; paid `$39/mo` Starter, `$149/mo` Pro, `$499/mo` Dedicated). | **Available** |
-| **Rung 0 — Self-Hosted MIT** | [`QA-army/qa.army`](https://github.com/QA-army/qa.army) (`localhost`) | Planned local OpenAPI target so coding agents can create Tests and inspect local `Temporal` + `e2e`/`Midscene` Runs without forwarding cloud WorkOS tokens. | **Planned (`v0.1` bootstrap)** |
-| **Standalone `$0` Device Routing** | [`QA-army/open-device-router`](https://github.com/QA-army/open-device-router) (`odr`) | `odr` owns raw browser/simulator/emulator session routing; `QA-army/mcp` owns Test, Group, PR, and Run API tools. | **Separate (`odr` repo)** |
+| **Rung 1–3 — QA.army Cloud** | `https://api.qa.army` ([www.qa.army](https://www.qa.army/pricing)) | Default target today (`$0` Free: **10 saved Tests + 100 Cloud Runs/month** renewing monthly, `2` managed concurrent, `30d` retention; Hobby `$39/mo`: `150` Runs/mo, `2` managed concurrent, `90d`; Startup `$149/mo`: `750` Runs/mo, `5` managed concurrent, `180d`; Boost `$499/mo`: `3,000` Runs/mo, `15` managed concurrent, `365d`; **BYOK concurrency uncapped across all plans**). | **Available** |
+| **Rung 0 — Self-Hosted (`AGPL-3.0-only`)** | [`QA-army/qa.army`](https://github.com/QA-army/qa.army) (`localhost`) | Planned local OpenAPI target so coding agents can create Tests and inspect local `Temporal` + `e2e`/`Midscene` Runs against `AGPL-3.0-only` `QA-army/qa.army` (`MIT` subpackages per `NOTICE`) without forwarding cloud WorkOS tokens. | **Planned (`v0.1` bootstrap)** |
+| **Standalone `$0` Device Routing** | [`QA-army/open-device-router`](https://github.com/QA-army/open-device-router) (`odr`) | `odr` (`MIT`) owns raw browser/simulator/emulator session routing; `QA-army/mcp` (`MIT`) owns Test, Group, PR, Bug, and Run API tools. | **Separate (`odr` repo)** |
 | **Rung 4 — Sovereign Edge** | [Perirun (`perirun.com`)](https://perirun.com) | Air-gapped enterprise verification perimeter exposing the canonical HTTPS API inside the customer's network. | **Talk to us** |
+
+Community & support: [QA.army Discord](https://discord.gg/8RVerm2eF).
 
 Codex: open this repo folder as the project and select Worktree from `main`. `.codex/environments/environment.toml` provides setup, cleanup, and actions; dependency installation is explicit.
 
@@ -148,9 +150,11 @@ with recovery instructions.
 | --- | --- |
 | List/create/read/update Groups | `groups.list`, `groups.create`, `groups.get`, `groups.update` |
 | Create/read/update Tests | `tests.create`, `tests.get`, `tests.update` |
+| 1-hop verified step handoffs | `tests.handoff_preview`, `tests.handoff_mappings` |
 | Run a saved Test | `runs.create`, then `runs.start` |
 | Inspect result/events | `runs.get`, `runs.watch` |
 | Inspect finalized evidence | `runs.evidence` |
+| Project Bugs & Verified Fix PRs (`0.1.7+`) | `bugs.list`, `bugs.get`, `bugs.triage`, `bugs.fix`, `bugs.settings` |
 
 Group updates take the current `version`. Test updates take the current
 `version` and complete editable definition. Change `group_id` to move a Test

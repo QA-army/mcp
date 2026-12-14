@@ -285,9 +285,11 @@ describe("QA.army MCP Run parity", () => {
         free_tier_allowance: {
           savedTestsLimit: 10,
           includedRunsLimit: 100,
-          runAllowanceType: "one-time",
-          renewsMonthly: false,
+          runAllowanceType: "monthly",
+          renewsMonthly: true,
           maxConcurrentRuns: 2,
+          maxByokConcurrentRuns: null,
+          retentionDays: 30,
           subsequentFreeRunsViaConnectedProviders: true,
           paidPlans: [
             { plan: "Hobby", priceUsdMonth: 39, runsPerMonth: 150 },
