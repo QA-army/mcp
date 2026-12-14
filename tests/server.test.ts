@@ -168,7 +168,7 @@ describe("QA.army MCP Run parity", () => {
     const listed = await client.listTools();
     expect(listed.tools.map(({ name }) => name)).toEqual([
       "prs.approval_links", "prs.watch", "prs.watch_update", "prs.list", "prs.get", "prs.usage", "prs.settings", "prs.configure", "prs.cancel", "prs.rerun", "prs.promote",
-      "builds.list", "builds.reserve", "builds.complete",
+      "builds.list", "builds.reserve", "builds.complete", "builds.sources", "builds.releases", "builds.import",
       "memories.questions", "memories.answer", "memories.list", "memories.graph", "memories.summary", "memories.create", "memories.update", "memories.decide", "memories.settings", "memories.import", "memories.history", "memories.clear",
       "workspaces.list", "workspaces.create", "workspaces.get", "workspaces.update",
       "projects.list", "projects.create", "members.list", "invitations.create",
@@ -440,6 +440,106 @@ describe("QA.army MCP Run parity", () => {
       continueOnAssertionFailure: true,
       autoFixP0P1PrRegressions: false,
     });
+  });
+
+  it("exposes builds.sources, builds.releases, builds.import, desktop builds, and desktop-macos-arm64 targets cleanly", async () => {
+    const project = `prj_${"c".repeat(32)}`;
+    const buildId = `nbd_${"d".repeat(32)}`;
+    const request = vi.fn<typeof fetch>(async (input) => {
+      const target = String(input);
+      if (target.endsWith("/builds/import")) {
+        return new Response(JSON.stringify({ build: { id: buildId, platform: "desktop", build_source: "apple_testflight" } }), { status: 201 });
+      }
+      return new Response(JSON.stringify({ ok: true }));
+    });
+    const server = createVenkatMcpServer({ baseUrl: "https://api.qa.army", accessToken: "secret-tok", request });
+    const client = new Client({ name: "m6-test", version: "1.0.0" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await server.connect(b);
+    await client.connect(a);
+    open.push(client, server);
+
+    const sources = await client.callTool({ name: "builds.sources", arguments: { project_id: project } });
+    const releases = await client.callTool({
+      name: "builds.releases",
+      arguments: {
+        project_id: project,
+        provider_id: "firebase_app_distribution",
+        app_id: "1:1234567890:ios:abcdef1234",
+        project_number: "1234567890",
+        limit: 5,
+      },
+    });
+    const imported = await client.callTool({
+      name: "builds.import",
+      arguments: {
+        project_id: project,
+        request_key: "mcp-import-tf-001",
+        source: "apple_testflight",
+        build_id: "tf_mac_1",
+        platform: "desktop",
+      },
+    });
+    const invalidImport = await client.callTool({
+      name: "builds.import",
+      arguments: {
+        project_id: project,
+        request_key: "mcp-import-tf-002",
+        source: "apple_testflight",
+        api_key: "must-be-rejected",
+      },
+    });
+    const reserved = await client.callTool({
+      name: "builds.reserve",
+      arguments: {
+        project_id: project,
+        request_key: "mcp-reserve-dmg-001",
+        filename: "QAStudio.dmg",
+        platform: "desktop",
+        size: 4096,
+        sha256: "e".repeat(64),
+      },
+    });
+    const createdMacTest = await client.callTool({
+      name: "tests.create",
+      arguments: {
+        project_id: project,
+        name: "Launch macOS app",
+        enabled: true,
+        allow_web_search: false,
+        deep_thinking: false,
+        native_target: { build_id: buildId, profile_id: "desktop-macos-arm64" },
+        steps: [{ type: "assert", instruction: "Window visible", enabled: true }],
+      },
+    });
+
+    expect(sources.isError).not.toBe(true);
+    expect(releases.isError).not.toBe(true);
+    expect(imported.isError).not.toBe(true);
+    expect(invalidImport.isError).toBe(true);
+    expect(reserved.isError).not.toBe(true);
+    expect(createdMacTest.isError).not.toBe(true);
+
+    expect(String(request.mock.calls[0]?.[0])).toBe(`https://api.qa.army/v1/projects/${project}/builds/sources`);
+    expect(String(request.mock.calls[1]?.[0])).toBe(
+      `https://api.qa.army/v1/projects/${project}/builds/sources/firebase_app_distribution/releases?app_id=1%3A1234567890%3Aios%3Aabcdef1234&project_number=1234567890&limit=5`,
+    );
+    expect(String(request.mock.calls[2]?.[0])).toBe(`https://api.qa.army/v1/projects/${project}/builds/import`);
+    expect(request.mock.calls[2]?.[1]?.headers).toMatchObject({ "idempotency-key": "mcp-import-tf-001" });
+    expect(JSON.parse(String(request.mock.calls[2]?.[1]?.body))).toEqual({
+      source: "apple_testflight",
+      build_id: "tf_mac_1",
+      platform: "desktop",
+    });
+    expect(JSON.parse(String(request.mock.calls[3]?.[1]?.body))).toMatchObject({
+      filename: "QAStudio.dmg",
+      platform: "desktop",
+    });
+    expect(JSON.parse(String(request.mock.calls[4]?.[1]?.body)).native_target).toEqual({
+      build_id: buildId,
+      profile_id: "desktop-macos-arm64",
+    });
+    expect(JSON.stringify(imported)).not.toContain("secret-tok");
   });
 });
 

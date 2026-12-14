@@ -253,6 +253,14 @@ export const testsCreateInputSchema = z.strictObject({
     .nullable()
     .optional()
     .describe("Optional mobile device profile name (for example, 'iPhone 15') for Mobile Projects; omit or pass null for Web Projects or Project defaults."),
+  native_target: z
+    .strictObject({
+      build_id: z.string().regex(/^nbd_[a-f0-9]{32}$/),
+      profile_id: z.enum(["android-pixel9pro-15", "ios-iphone16pro-18.2", "desktop-linux-1440x900", "desktop-macos-arm64"]),
+    })
+    .nullable()
+    .optional()
+    .describe("Optional native mobile or macOS/Linux desktop build target binding."),
   execution_runtime: z
     .enum(["e2e"])
     .nullable()
