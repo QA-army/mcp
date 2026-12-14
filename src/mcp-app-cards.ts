@@ -9,21 +9,24 @@ export const FREE_TIER_ALLOWANCE = Object.freeze({
   priceUsdMonth: 0,
   savedTestsLimit: 10,
   includedRunsLimit: 100,
-  runAllowanceType: "one-time" as const,
-  renewsMonthly: false,
+  runAllowanceType: "monthly" as const,
+  renewsMonthly: true,
   maxConcurrentRuns: 2,
+  maxByokConcurrentRuns: null,
+  retentionDays: 30,
   maxFixDraftPrs: 3,
   subsequentFreeRunsViaConnectedProviders: true,
   runMeter: {
     webRun: 1,
     mobileRun: 2,
+    desktopRun: 1,
     verifiedFixDraftPr: 5,
   },
   byokRequiredOnFree: false,
   paidPlans: [
-    { plan: "Hobby", priceUsdMonth: 39, runsPerMonth: 150 },
-    { plan: "Startup", priceUsdMonth: 149, runsPerMonth: 750 },
-    { plan: "Boost", priceUsdMonth: 499, runsPerMonth: 3_000 },
+    { plan: "Hobby", priceUsdMonth: 39, runsPerMonth: 150, maxManagedConcurrentRuns: 2, retentionDays: 90 },
+    { plan: "Startup", priceUsdMonth: 149, runsPerMonth: 750, maxManagedConcurrentRuns: 5, retentionDays: 180 },
+    { plan: "Boost", priceUsdMonth: 499, runsPerMonth: 3_000, maxManagedConcurrentRuns: 15, retentionDays: 365 },
   ],
 });
 
@@ -56,7 +59,7 @@ export function buildFreeTierCard(
     card_type: "free_tier_status",
     resource_uri: FREE_TIER_CARD_URI,
     title: `${planName} Tier Allowance`,
-    summary: `${remaining} of 100 one-time Cloud Runs remaining (10 saved Tests, 2 concurrent Runs). Subsequent free runs supported via connected provider accounts, or upgrade to Hobby ($39/mo · 150 Runs/mo), Startup ($149/mo · 750 Runs/mo), or Boost ($499/mo · 3,000 Runs/mo).`,
+    summary: `${remaining} of 100 monthly Cloud Runs remaining (10 saved Tests, 2 managed concurrent Runs, uncapped BYOK, 30-day retention). Subsequent free runs supported via connected provider accounts, or upgrade to Hobby ($39/mo · 150 Runs/mo), Startup ($149/mo · 750 Runs/mo), or Boost ($499/mo · 3,000 Runs/mo).`,
     actions: [
       { label: "Open Workspace", url: `https://app.qa.army/dashboard/${encodeURIComponent(slug)}/projects`, kind: "primary" },
       { label: "Connect Provider Accounts", url: `https://app.qa.army/dashboard/${encodeURIComponent(slug)}/integrations`, kind: "secondary" },

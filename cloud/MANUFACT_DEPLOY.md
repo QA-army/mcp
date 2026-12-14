@@ -55,7 +55,7 @@ After deployment to `https://mcp.qa.army`:
    ```
 3. Run Manufact Cloud Inspector evals against `https://mcp.qa.army/mcp`:
    - Connect via WorkOS OAuth 2.1 PKCE login.
-   - Run `workspaces_list` -> `account_free_tier_status` -> verify `free-tier-status` View renders (`10` saved Tests, `100` one-time Cloud Runs, Hobby `$39/mo`, Startup `$149/mo`, Boost `$499/mo`, square `border-radius: 0` cards/buttons).
+   - Run `workspaces_list` -> `account_free_tier_status` -> verify `free-tier-status` View renders (`10` saved Tests, `100` Cloud Runs/month, Hobby `$39/mo`, Startup `$149/mo`, Boost `$499/mo`, square `border-radius: 0` cards/buttons).
    - Run `runs_get` -> verify `run-verdict` View renders status/duration/steps and `runs_evidence` returns immutable hashes with zero signed S3 URLs.
    - Run `prs_get` -> verify `pr-verification` View renders Regression + Dynamic verdicts and human-review guidance.
 
