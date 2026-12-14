@@ -94,15 +94,59 @@ export function createVenkatMcpServer(options: VenkatMcpOptions) {
     inputSchema: z.object({ project_id: projectId }), outputSchema: genericOutput, annotations: readOnly,
   }, async ({ project_id }) => result(() => api.operation(`/v1/projects/${project_id}/builds`)));
   server.registerTool("builds.reserve", {
-    description: "Reserve immutable original native build bytes. Use a profile API key or user token; agent setup credentials are denied. PUT the file to the returned short-lived URL using only its supplied headers, then complete registration. A registered file does not prove native execution.",
+    description: "Reserve immutable original native or desktop build bytes. Use a profile API key or user token; agent setup credentials are denied. PUT the file to the returned short-lived URL using only its supplied headers, then complete registration. A registered file does not prove native execution.",
     inputSchema: z.object({ project_id: projectId, request_key: z.string().regex(/^[A-Za-z0-9_.:-]{8,128}$/),
-      filename: z.string().min(1).max(255), platform: z.enum(["ios", "android"]), size: z.number().int().min(1).max(536870912),
+      filename: z.string().min(1).max(255), platform: z.enum(["ios", "android", "desktop"]), size: z.number().int().min(1).max(536870912),
       sha256: z.string().regex(/^[a-f0-9]{64}$/) }).strict(), outputSchema: genericOutput, annotations: mutate,
   }, async ({ project_id, request_key, ...body }) => result(() => api.operation(`/v1/projects/${project_id}/builds`, "POST", body, undefined, request_key)));
   server.registerTool("builds.complete", {
     description: "Idempotently verify uploaded bytes and freeze their checksum, size and storage version. Provider build IDs and storage keys are not accepted.",
     inputSchema: z.object({ build_id: z.string().regex(/^nbd_[a-f0-9]{32}$/) }).strict(), outputSchema: genericOutput, annotations: mutate,
   }, async ({ build_id }) => result(() => api.operation(`/v1/builds/${build_id}/complete`, "POST", {})));
+  server.registerTool("builds.sources", {
+    description: "List connected Firebase App Distribution and Apple TestFlight build-source bindings (redacted KMS metadata only; never exposes credentials or signed download URLs). Connect or disconnect credentials in the QA.army dashboard or via `qa-army builds sources-connect --secret-env`.",
+    inputSchema: z.strictObject({ project_id: projectId }),
+    outputSchema: genericOutput,
+    annotations: readOnly,
+  }, async ({ project_id }) => result(() => api.operation(`/v1/projects/${project_id}/builds/sources`)));
+  server.registerTool("builds.releases", {
+    description: "List redacted releases or builds from connected Firebase App Distribution (`firebase_app_distribution`) or Apple TestFlight (`apple_testflight`) credentials without exposing signed download URLs.",
+    inputSchema: z.strictObject({
+      project_id: projectId,
+      provider_id: z.enum(["firebase_app_distribution", "apple_testflight"]),
+      app_id: z.string().min(1).max(128).optional(),
+      project_number: z.string().regex(/^\d{4,20}$/).optional(),
+      version: z.string().min(1).max(64).optional(),
+      limit: z.number().int().min(1).max(100).optional(),
+    }),
+    outputSchema: genericOutput,
+    annotations: readOnly,
+  }, async ({ project_id, provider_id, app_id, project_number, version, limit }) => {
+    const qs = new URLSearchParams();
+    if (app_id) qs.set("app_id", app_id);
+    if (project_number) qs.set("project_number", project_number);
+    if (version) qs.set("version", version);
+    if (limit !== undefined) qs.set("limit", String(limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return result(() => api.operation(`/v1/projects/${project_id}/builds/sources/${encodeURIComponent(provider_id)}/releases${suffix}`));
+  });
+  server.registerTool("builds.import", {
+    description: "Import immutable .apk, .ipa, .dmg, .app.zip, or .pkg build bytes server-side from connected Firebase App Distribution or Apple TestFlight credentials into S3 without exposing secrets or signed URLs. Reuse the same request_key on uncertain retry.",
+    inputSchema: z.strictObject({
+      project_id: projectId,
+      request_key: requestKey,
+      source: z.enum(["firebase_app_distribution", "apple_testflight"]),
+      app_id: z.string().min(1).max(128).optional(),
+      project_number: z.string().regex(/^\d{4,20}$/).optional(),
+      build_id: z.string().min(1).max(128).optional(),
+      display_version: z.string().min(1).max(128).optional(),
+      build_version: z.string().min(1).max(128).optional(),
+      platform: z.enum(["ios", "android", "desktop"]).optional(),
+    }),
+    outputSchema: genericOutput,
+    annotations: mutate,
+  }, async ({ project_id, request_key, ...body }) =>
+    result(() => api.operation(`/v1/projects/${project_id}/builds/import`, "POST", body, undefined, request_key)));
   const memoryFields=z.object({title:z.string().min(1).max(150),content:z.string().min(1).max(10000),category:z.enum(['PRODUCT_BEHAVIOR','NAVIGATION','TEST_INSIGHT','PROJECT_GUIDANCE']).optional(),kind:z.enum(['REQUIREMENT','OBSERVATION','INFERENCE','GUIDANCE']).optional(),importance:z.enum(['HIGH','MEDIUM','LOW']).optional(),scope:z.enum(['WORKSPACE','PROJECT','TEST_GROUP']).optional(),test_group_id:groupId.nullable().optional(),target_origin:z.url().nullable().optional()});
   server.registerTool('memories.questions',{description:'Read or initialize a stable UTC daily set of three context-grounded Project questions. No questions are repeated to fill an exhausted set.',inputSchema:z.strictObject({project_id:projectId,day:z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional()}),outputSchema:genericOutput,annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true}},async({project_id,day})=>result(()=>api.operation(`/v1/projects/${project_id}/memory/clarifications${day?'/'+day:''}`)));
   server.registerTool('memories.answer',{description:'Answer, skip or correct a daily question with the expected answer revision (initially zero). Every answer becomes declared-intent knowledge requiring owner review, never observed evidence.',inputSchema:z.strictObject({project_id:projectId,day:z.string().regex(/^\d{4}-\d{2}-\d{2}$/),question_id:z.string().regex(/^mq_[a-f0-9]{32}$/),revision:z.number().int().nonnegative(),choice:z.number().int().min(0).max(2).nullable(),skipped:z.boolean(),elaboration:z.string().max(2000).optional()}).refine(v=>v.skipped?v.choice===null:v.choice!==null,'Choose one of three answers or skip'),outputSchema:genericOutput,annotations:mutate},async({project_id,...body})=>result(()=>api.operation(`/v1/projects/${project_id}/memory/clarifications`,'POST',body)));
