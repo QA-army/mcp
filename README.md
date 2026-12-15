@@ -155,6 +155,7 @@ with recovery instructions.
 | Inspect result/events | `runs.get`, `runs.watch` |
 | Inspect finalized evidence | `runs.evidence` |
 | Project Bugs & Verified Fix PRs (`0.1.7+`) | `bugs.list`, `bugs.get`, `bugs.triage`, `bugs.fix`, `bugs.settings` |
+| Native build sources & imports (`0.1.8+`) | `builds.sources`, `builds.releases`, `builds.import` |
 
 Group updates take the current `version`. Test updates take the current
 `version` and complete editable definition. Change `group_id` to move a Test
