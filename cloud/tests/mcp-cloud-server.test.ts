@@ -252,6 +252,10 @@ describe("QA.army Cloud MCP Server", () => {
       "tests_get",
       "tests_create",
       "tests_run",
+      "screen_graph_crawl",
+      "screen_graph_get",
+      "screen_graph_get_screen",
+      "screen_graph_journeys",
       "runs_get",
       "runs_evidence",
       "prs_list",
@@ -665,5 +669,72 @@ describe("QA.army Cloud MCP Server", () => {
     );
     const startHeadersNoKey = apiFetch.mock.calls[4]?.[1]?.headers as Record<string, string>;
     expect(startHeadersNoKey["idempotency-key"]).toBe(`start:${RUN_ID}`);
+  });
+
+  it("crawls a screen graph, lists journeys, and passes a platform runner error through", async () => {
+    const graphId = `sgr_${"a".repeat(32)}`;
+    const screenId = `scr_${"b".repeat(32)}`;
+    const edgeId = `edg_${"c".repeat(32)}`;
+    const journeyId = `jny_${"d".repeat(32)}`;
+    const journey = { id: journeyId, name: "Open pricing", edge_ids: [edgeId], to_screen_id: screenId };
+    const apiFetch = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/v1/screen-graphs") && init?.method === "POST") {
+        return new Response(JSON.stringify({ screen_graph: { id: graphId, journeys: [journey] } }), { status: 201 });
+      }
+      if (url.endsWith(`/v1/screen-graphs/${graphId}`)) {
+        return new Response(JSON.stringify({ screen_graph: { id: graphId, journeys: [journey] } }), { status: 200 });
+      }
+      if (url.endsWith("/v1/runs") && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({ code: "dependency_unavailable", message: "platform runner not yet available" }),
+          { status: 503, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("{}", { status: 404 });
+    });
+    const token = "workos_oauth_bearer_token_graph";
+    const { server } = createQaArmyCloudServer({
+      apiBaseUrl: "https://api.qa.army",
+      oauth: createMockWorkOSOAuth(token),
+      fetch: apiFetch,
+    });
+    primeTestViews(server);
+    servers.push(server);
+
+    const crawled = await server.fetch(mcpRequest({
+      jsonrpc: "2.0",
+      id: 40,
+      method: "tools/call",
+      params: {
+        name: "screen_graph_crawl",
+        arguments: { app_id: PROJECT_ID, idempotency_key: "crawl-key-1", max_depth: 2, page_budget: 6 },
+      },
+    }, token));
+    const crawledRpc = await parseMcpResponse(crawled);
+    expect((crawledRpc.result as { isError?: boolean }).isError).not.toBe(true);
+    expect(apiFetch.mock.calls[0]?.[1]?.headers).toMatchObject({ "idempotency-key": "crawl-key-1" });
+
+    const journeys = await server.fetch(mcpRequest({
+      jsonrpc: "2.0",
+      id: 41,
+      method: "tools/call",
+      params: { name: "screen_graph_journeys", arguments: { graph_id: graphId } },
+    }, token));
+    const journeysRpc = await parseMcpResponse(journeys);
+    expect((journeysRpc.result as { structuredContent: { journeys: unknown[] } }).structuredContent.journeys).toEqual([journey]);
+
+    const blocked = await server.fetch(mcpRequest({
+      jsonrpc: "2.0",
+      id: 42,
+      method: "tools/call",
+      params: { name: "tests_run", arguments: { test_id: TEST_ID, platform: "desktop" } },
+    }, token));
+    const blockedRpc = await parseMcpResponse(blocked);
+    const blockedResult = blockedRpc.result as { isError?: boolean; content: Array<{ text: string }> };
+    expect(blockedResult.isError).toBe(true);
+    expect(blockedResult.content[0]?.text).toContain("platform runner not yet available");
+    expect(blockedResult.content[0]?.text).toContain("dependency_unavailable");
+    expect(apiFetch).toHaveBeenCalledTimes(3);
   });
 });

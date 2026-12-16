@@ -4,6 +4,7 @@ import type { WorkOSOAuthUser } from "mcp-use/oauth/workos";
 import * as z from "zod";
 import { QaArmyApiClient, QaArmyApiError } from "./api.js";
 import {
+  executionPlatformSchema,
   freeTierStatusOutputSchema,
   genericRecordOutputSchema,
   prVerificationOutputSchema,
@@ -14,6 +15,10 @@ import {
   runEvidenceOutputSchema,
   runIdSchema,
   runReceiptSchema,
+  screenGraphCrawlInputSchema,
+  screenGraphIdSchema,
+  screenGraphJourneySchema,
+  screenIdSchema,
   testIdSchema,
   testsCreateInputSchema,
   verificationIdSchema,
@@ -68,7 +73,11 @@ async function runTool<T extends Record<string, unknown>>(
       structuredContent: data,
     };
   } catch (err) {
-    const message = err instanceof QaArmyApiError ? err.message : "QA.army could not complete the request.";
+    const message = err instanceof QaArmyApiError
+      ? err.message
+      : err instanceof Error && err.message.startsWith("QA.army returned")
+        ? err.message
+        : "QA.army could not complete the request.";
     return {
       isError: true,
       content: [{ type: "text", text: message }],
@@ -165,7 +174,7 @@ export function registerQaArmyCloudTools(
     {
       name: "tests_create",
       title: "Create Test",
-      description: "Create a durable Test with ordered steps in one authorized Project.",
+      description: "Create a durable Test with ordered steps in one authorized Project. Optional platform is web, ios, android, desktop, or mac, and every plan accepts every value. Omit it to keep the platform implied by native_target (web when absent). ios, android, desktop, and mac require the matching native_target. Saving does not start a Run. Server validation errors are passed through.",
       inputSchema: testsCreateInputSchema,
       outputSchema: genericRecordOutputSchema,
       annotations: mutateClosedAnnotations,
@@ -185,21 +194,106 @@ export function registerQaArmyCloudTools(
       name: "tests_run",
       title: "Run Test",
       description:
-        "Create and start a QA.army Cloud Run for a saved Test in a fresh, isolated browser or device environment. Run isolation separates runner compute, cookies, and browser storage between Runs; however, saved Tests execute real actions against the Project's target URL and may create records, submit forms, or modify state on that target environment. If the saved Test has ephemeral_created_resource_cleanup enabled, completing the Run also removes disposable signup or fixture resources created during that Run. Each Run consumes Workspace Cloud Run quota (1 Run for Web, 2 Runs for Mobile). Call 'tests_get' first so the user can review saved steps before running against sensitive environments.",
+        "Create and start a QA.army Cloud Run for a saved Test in a fresh, isolated browser or device environment. Optional platform must be web, ios, android, desktop, or mac and must match the saved Test. Every plan accepts every platform. web starts the existing runner. ios, android, desktop, and mac return HTTP 503 code dependency_unavailable with the message platform runner not yet available, and are not queued. That error is passed through. Run isolation separates runner compute, cookies, and browser storage between Runs; however, saved Tests execute real actions against the Project's target URL and may create records, submit forms, or modify state on that target environment. If the saved Test has ephemeral_created_resource_cleanup enabled, completing the Run also removes disposable signup or fixture resources created during that Run. Each Run consumes Workspace Cloud Run quota (1 Run for Web, 2 Runs for Mobile). Call 'tests_get' first so the user can review saved steps before running against sensitive environments.",
       inputSchema: z.strictObject({
         test_id: testIdSchema,
         request_key: requestKeySchema.optional(),
+        platform: executionPlatformSchema.optional(),
       }),
       outputSchema: runReceiptSchema,
       annotations: mutateOpenWorldAnnotations,
     },
-    ({ test_id, request_key }, ctx) =>
+    ({ test_id, request_key, platform }, ctx) =>
       runTool(ctx, async (token) => {
-        const created = await api.createRun(token, test_id, request_key);
+        const created = await api.createRun(token, test_id, request_key, platform);
         if (created.status !== "READY") {
           return created;
         }
         return api.startRun(token, created.id, deriveStartRunIdempotencyKey(created.id, request_key));
+      }),
+  );
+
+  const screenGraphCrawl = server.tool(
+    {
+      name: "screen_graph_crawl",
+      title: "Crawl Screen Graph",
+      description:
+        "Start a screen-graph.v0 crawl with POST /v1/screen-graphs and Idempotency-Key. The first call returns 201. The same key returns 200 with duplicate:true and does not start another crawl. max_depth is 0-4 and page_budget is 1-12. v0 crawls public web targets only. The returned run_id is the crawl attempt, not a metered Test Run. persona_id is an existing persona handle, not an ICP or Personas identification. Screenshot fields are evidence ids and hashes, never image bytes or signed URLs. This route is not on production until the platform screen-graph change is released; 404 and 503 are returned as errors.",
+      inputSchema: screenGraphCrawlInputSchema,
+      outputSchema: genericRecordOutputSchema,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+    },
+    ({ idempotency_key, ...body }, ctx) =>
+      runTool(ctx, (token) =>
+        api.operation(token, "/v1/screen-graphs", {
+          method: "POST",
+          body,
+          idempotencyKey: idempotency_key,
+        }),
+      ),
+  );
+
+  const screenGraphGet = server.tool(
+    {
+      name: "screen_graph_get",
+      title: "Get Screen Graph",
+      description:
+        "Read one screen graph with GET /v1/screen-graphs/{id}, including screens, edges, journeys, and ordered events. Graph ids are sgr_ plus 32 hex characters. Unknown graphs return 404.",
+      inputSchema: z.strictObject({ graph_id: screenGraphIdSchema }),
+      outputSchema: genericRecordOutputSchema,
+      annotations: readOnlyAnnotations,
+    },
+    ({ graph_id }, ctx) =>
+      runTool(ctx, (token) => api.operation(token, `/v1/screen-graphs/${encodeURIComponent(graph_id)}`)),
+  );
+
+  const screenGraphGetScreen = server.tool(
+    {
+      name: "screen_graph_get_screen",
+      title: "Get Screen",
+      description:
+        "Read one screen with GET /v1/screen-graphs/{id}/screens/{screenId}. Screen ids are scr_ plus 32 hex characters. A screen has id, url, route, title, platform, screenshot, fingerprint, and interactive_elements.",
+      inputSchema: z.strictObject({ graph_id: screenGraphIdSchema, screen_id: screenIdSchema }),
+      outputSchema: genericRecordOutputSchema,
+      annotations: readOnlyAnnotations,
+    },
+    ({ graph_id, screen_id }, ctx) =>
+      runTool(ctx, (token) =>
+        api.operation(token, `/v1/screen-graphs/${encodeURIComponent(graph_id)}/screens/${encodeURIComponent(screen_id)}`),
+      ),
+  );
+
+  const screenGraphJourneys = server.tool(
+    {
+      name: "screen_graph_journeys",
+      title: "List Screen Graph Journeys",
+      description:
+        "Read journeys stored on a screen graph. Each journey is {id, name, edge_ids, to_screen_id}. Journey ids are jny_, edge ids are edg_, and screen ids are scr_, each plus 32 hex characters. These are paths on that crawl, up to 25. There is no platform API that identifies ICP or Personas. The product catalog of critical journeys 1, 2, 3, 5, 10, 15, and 25 is not returned here.",
+      inputSchema: z.strictObject({ graph_id: screenGraphIdSchema }),
+      outputSchema: z.strictObject({
+        graph_id: screenGraphIdSchema,
+        journeys: z.array(screenGraphJourneySchema).max(25),
+      }),
+      annotations: readOnlyAnnotations,
+    },
+    ({ graph_id }, ctx) =>
+      runTool(ctx, async (token) => {
+        const payload = await api.operation(token, `/v1/screen-graphs/${encodeURIComponent(graph_id)}`);
+        const graph = payload.screen_graph;
+        if (!graph || typeof graph !== "object" || Array.isArray(graph)) {
+          throw new Error("QA.army returned an invalid screen graph");
+        }
+        const record = graph as Record<string, unknown>;
+        const parsed = z.array(screenGraphJourneySchema).max(25).safeParse(record.journeys);
+        if (typeof record.id !== "string" || !/^sgr_[a-f0-9]{32}$/.test(record.id) || !parsed.success) {
+          throw new Error("QA.army returned an invalid screen graph");
+        }
+        return { graph_id: record.id, journeys: parsed.data };
       }),
   );
 
@@ -342,7 +436,7 @@ export function registerQaArmyCloudTools(
       name: "account_free_tier_status",
       title: "Workspace Entitlement & Usage",
       description:
-        "Check the current plan name, saved Test allowance, Cloud Run balance, concurrency limit, and reset date for an authorized QA.army Workspace.",
+        "Check the current plan name, saved Test allowance (10 on Free), and Cloud Run balance for an authorized Workspace. Free is $0 with 100 Runs total and does not renew. Web, mobile, desktop, and Mac testing are included on every plan.",
       inputSchema: z.strictObject({ workspace_id: workspaceIdSchema }),
       outputSchema: freeTierStatusOutputSchema,
       annotations: readOnlyAnnotations,
@@ -372,6 +466,10 @@ export function registerQaArmyCloudTools(
     testsGet,
     testsCreate,
     testsRun,
+    screenGraphCrawl,
+    screenGraphGet,
+    screenGraphGetScreen,
+    screenGraphJourneys,
     runsGet,
     runsEvidence,
     prsList,

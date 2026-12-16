@@ -174,6 +174,7 @@ describe("QA.army MCP Run parity", () => {
       "projects.list", "projects.create", "members.list", "invitations.create",
       "groups.run", "groups.list", "groups.create", "groups.get", "groups.update",
       "tests.list", "tests.create", "tests.get", "tests.update", "tests.archive", "tests.handoff_preview", "tests.handoff_mappings",
+      "screen_graph.crawl", "screen_graph.get", "screen_graph.get_screen", "screen_graph.journeys",
       "runs.list", "runs.create", "runs.get", "runs.start", "runs.watch", "runs.evidence", "runs.cancel",
       "billing.free_tier_check", "auth.claim_card", "integrations.connect_card",
       "signals.send", "signals.list",
@@ -276,6 +277,9 @@ describe("QA.army MCP Run parity", () => {
 
     const freeTier = await client.callTool({ name: "billing.free_tier_check", arguments: { workspace_id: workspace } });
     expect(freeTier.isError).not.toBe(true);
+    expect(JSON.stringify(freeTier.structuredContent)).toContain("100 Runs total");
+    expect(JSON.stringify(freeTier.structuredContent)).not.toContain("Runs/month");
+    expect(JSON.stringify(freeTier.structuredContent)).not.toContain("renewing monthly");
     expect(freeTier.structuredContent).toMatchObject({
       schema_version: "qa.mcp-app-card.v1",
       card_type: "free_tier_status",
@@ -285,8 +289,9 @@ describe("QA.army MCP Run parity", () => {
         free_tier_allowance: {
           savedTestsLimit: 10,
           includedRunsLimit: 100,
-          runAllowanceType: "monthly",
-          renewsMonthly: true,
+          runAllowanceType: "total",
+          renewsMonthly: false,
+          platforms: ["web", "ios", "android", "desktop", "mac"],
           maxConcurrentRuns: 2,
           maxByokConcurrentRuns: null,
           retentionDays: 30,
@@ -334,7 +339,13 @@ describe("QA.army MCP Run parity", () => {
     ]));
     const htmlCard = await client.readResource({ uri: "ui://qa-army/cards/free-tier" });
     expect(htmlCard.contents[0]).toMatchObject({ mimeType: "text/html;profile=mcp-app" });
-    expect((htmlCard.contents[0] as { text: string }).text).toContain("border-radius: 0");
+    const html = (htmlCard.contents[0] as { text: string }).text;
+    expect(html).toContain("border-radius: 0");
+    expect(html).toContain("100 Runs total");
+    expect(html).toContain("every plan");
+    expect(html).toContain("Get started");
+    expect(html).not.toContain("Runs/month");
+    expect(html).not.toContain("Web and Mobile");
   });
 
   it("dispatches signals.send and signals.list against /v1/projects/{id}/signals", async () => {
@@ -540,6 +551,109 @@ describe("QA.army MCP Run parity", () => {
       profile_id: "desktop-macos-arm64",
     });
     expect(JSON.stringify(imported)).not.toContain("secret-tok");
+  });
+
+  it("crawls a screen graph, reads journeys, and passes platform runner errors through", async () => {
+    const project = `prj_${"a".repeat(32)}`;
+    const graphId = `sgr_${"b".repeat(32)}`;
+    const screenId = `scr_${"c".repeat(32)}`;
+    const edgeId = `edg_${"d".repeat(32)}`;
+    const journeyId = `jny_${"e".repeat(32)}`;
+    const journey = { id: journeyId, name: "Open pricing", edge_ids: [edgeId], to_screen_id: screenId };
+    const graph = {
+      id: graphId,
+      journeys: [journey],
+      schema_version: "screen-graph.v0",
+    };
+    const request = vi.fn<typeof fetch>(async (url, init) => {
+      const path = String(url);
+      if (path.endsWith("/v1/screen-graphs") && init?.method === "POST") {
+        return new Response(JSON.stringify({ screen_graph: graph }), { status: 201 });
+      }
+      if (path.endsWith(`/v1/screen-graphs/${graphId}/screens/${screenId}`)) {
+        return new Response(JSON.stringify({ screen: { id: screenId, title: "Pricing" } }), { status: 200 });
+      }
+      if (path.endsWith(`/v1/screen-graphs/${graphId}`)) {
+        return new Response(JSON.stringify({ screen_graph: graph, duplicate: true }), { status: 200 });
+      }
+      if (path.endsWith("/v1/runs") && init?.method === "POST") {
+        return new Response(JSON.stringify({
+          code: "dependency_unavailable",
+          message: "platform runner not yet available",
+        }), { status: 503 });
+      }
+      if (path.includes("/tests") && init?.method === "POST") {
+        return new Response(JSON.stringify({ test: { id: `tst_${"f".repeat(32)}` } }), { status: 201 });
+      }
+      return new Response("{}", { status: 404 });
+    });
+    const server = createVenkatMcpServer({ baseUrl: "https://api.qa.army", accessToken: "token", request });
+    const client = new Client({ name: "screen-graph", version: "1" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await server.connect(b); await client.connect(a); open.push(client, server);
+
+    const listed = await client.listTools();
+    for (const name of ["screen_graph.crawl", "screen_graph.get", "screen_graph.get_screen", "screen_graph.journeys"]) {
+      const tool = listed.tools.find((item) => item.name === name);
+      expect(tool?.description?.toLowerCase()).not.toContain("root cause");
+      expect(tool?.description?.toLowerCase()).not.toContain("healing");
+      expect(tool?.description).not.toContain("CEO");
+      expect(tool?.description).not.toContain("CTO");
+    }
+    expect(listed.tools.find((item) => item.name === "screen_graph.journeys")?.description).toContain("no platform API that identifies ICP or Personas");
+
+    const crawled = await client.callTool({
+      name: "screen_graph.crawl",
+      arguments: { app_id: project, idempotency_key: "crawl-key-1", max_depth: 2, page_budget: 6, platform: "web" },
+    });
+    expect(crawled.isError).not.toBe(true);
+    expect(crawled.structuredContent).toMatchObject({ screen_graph: { id: graphId } });
+    expect(request.mock.calls[0]?.[1]?.headers).toMatchObject({ "idempotency-key": "crawl-key-1" });
+    expect(JSON.parse(String(request.mock.calls[0]?.[1]?.body))).toEqual({
+      app_id: project, max_depth: 2, page_budget: 6, platform: "web",
+    });
+
+    expect((await client.callTool({
+      name: "screen_graph.crawl",
+      arguments: { app_id: project, idempotency_key: "bad key", max_depth: 5 },
+    })).isError).toBe(true);
+
+    const journeys = await client.callTool({ name: "screen_graph.journeys", arguments: { graph_id: graphId } });
+    expect(journeys.isError).not.toBe(true);
+    expect(journeys.structuredContent).toEqual({ graph_id: graphId, journeys: [journey] });
+
+    const screen = await client.callTool({
+      name: "screen_graph.get_screen",
+      arguments: { graph_id: graphId, screen_id: screenId },
+    });
+    expect(screen.structuredContent).toMatchObject({ screen: { id: screenId } });
+
+    const created = await client.callTool({
+      name: "tests.create",
+      arguments: {
+        project_id: project,
+        name: "Open pricing",
+        enabled: true,
+        allow_web_search: false,
+        deep_thinking: false,
+        platform: "web",
+        steps: [{ type: "assert", instruction: "Pricing is visible", enabled: true }],
+      },
+    });
+    expect(created.isError).not.toBe(true);
+    expect(JSON.parse(String(request.mock.calls.at(-1)?.[1]?.body)).platform).toBe("web");
+
+    const blocked = await client.callTool({
+      name: "runs.create",
+      arguments: { test_id: `tst_${"f".repeat(32)}`, platform: "mac" },
+    });
+    expect(blocked.isError).toBe(true);
+    expect(JSON.stringify(blocked)).toContain("platform runner not yet available");
+    expect(JSON.stringify(blocked)).toContain("dependency_unavailable");
+    expect(JSON.parse(String(request.mock.calls.find((call) => String(call[0]).endsWith("/v1/runs"))?.[1]?.body))).toEqual({
+      test_id: `tst_${"f".repeat(32)}`,
+      platform: "mac",
+    });
   });
 });
 

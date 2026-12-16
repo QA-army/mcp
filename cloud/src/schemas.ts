@@ -14,6 +14,38 @@ export const requestKeySchema = z
   .regex(/^[A-Za-z0-9_.:-]{8,128}$/)
   .describe("Stable caller idempotency key (8-128 chars). Reuse only when retrying the exact same request after an uncertain response.");
 
+export const executionPlatformSchema = z
+  .enum(["web", "ios", "android", "desktop", "mac"])
+  .describe("Execution platform accepted on every plan: web, ios, android, desktop, or mac. web runs today. ios, android, desktop, and mac return HTTP 503 dependency_unavailable (platform runner not yet available) and are not queued. That error is passed through.");
+
+export const screenGraphIdSchema = z.string().regex(/^sgr_[a-f0-9]{32}$/, "Expected sgr_<32 hex> screen graph id");
+export const screenIdSchema = z.string().regex(/^scr_[a-f0-9]{32}$/, "Expected scr_<32 hex> screen id");
+const edgeIdSchema = z.string().regex(/^edg_[a-f0-9]{32}$/);
+const journeyIdSchema = z.string().regex(/^jny_[a-f0-9]{32}$/);
+
+export const screenGraphIdempotencyKeySchema = z
+  .string()
+  .regex(/^[A-Za-z0-9._:-]{1,128}$/)
+  .describe("Idempotency-Key. Repeating the same key returns 200 with duplicate:true and does not start another crawl.");
+
+export const screenGraphCrawlInputSchema = z.strictObject({
+  app_id: projectIdSchema.describe("Project id. The screen graph calls this app_id."),
+  idempotency_key: screenGraphIdempotencyKeySchema,
+  start_url: z.url().max(2048).regex(/^https:\/\//).optional().describe("Public https URL on the Project target host. Omit to use the Project target URL."),
+  platform: z.enum(["web", "ios", "android", "desktop", "mac"]).optional().describe("Default web. screen-graph.v0 crawls web only. Any other platform is rejected by the API."),
+  max_depth: z.number().int().min(0).max(4).optional().describe("Crawl depth from 0 to 4. Default 2. Depth 0 opens only the start URL."),
+  page_budget: z.number().int().min(1).max(12).optional().describe("Pages opened, from 1 to 12. Default 8."),
+  persona_id: personaIdSchema.optional().describe("Existing Project persona handle. This does not identify ICP or Personas."),
+  test_account_id: accountIdSchema.optional().describe("Existing ready Test Account id. The secret is not read."),
+});
+
+export const screenGraphJourneySchema = z.strictObject({
+  id: journeyIdSchema,
+  name: z.string().min(1).max(160),
+  edge_ids: z.array(edgeIdSchema).min(1).max(8),
+  to_screen_id: screenIdSchema,
+});
+
 export const runStatusSchema = z.enum([
   "READY",
   "QUEUED",
@@ -253,6 +285,9 @@ export const testsCreateInputSchema = z.strictObject({
     .nullable()
     .optional()
     .describe("Optional mobile device profile name (for example, 'iPhone 15') for Mobile Projects; omit or pass null for Web Projects or Project defaults."),
+  platform: executionPlatformSchema.optional().describe(
+    "Optional. Omit to keep the platform implied by native_target (web when absent). ios, android, desktop, and mac require the matching native_target. Saving does not start a Run.",
+  ),
   native_target: z
     .strictObject({
       build_id: z.string().regex(/^nbd_[a-f0-9]{32}$/),

@@ -1,4 +1,5 @@
 import * as z from "zod/v4";
+import { executionPlatformSchema } from "./execution-platform.js";
 import { journeyComposition } from "./journey.js";
 
 const accountId = z.string().regex(/^tac_[a-f0-9]{32}$/);
@@ -51,6 +52,9 @@ export const saveTestFields = z.strictObject({
     height: z.number().int().min(320).max(2160),
   }).nullable().optional(),
   device_name: z.string().max(100).nullable().optional(),
+  platform: executionPlatformSchema.optional().describe(
+    "Execution platform accepted on every plan: web, ios, android, desktop, or mac. Omit to keep the platform implied by native_target (web when that binding is absent). ios, android, desktop, and mac require the matching native_target. Saving does not start a Run. Server validation errors are returned as-is.",
+  ),
   native_target: z.strictObject({
     build_id: z.string().regex(/^nbd_[a-f0-9]{32}$/),
     profile_id: z.enum(["android-pixel9pro-15", "ios-iphone16pro-18.2", "desktop-linux-1440x900", "desktop-macos-arm64"]),

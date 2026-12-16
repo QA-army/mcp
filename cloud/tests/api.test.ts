@@ -99,6 +99,20 @@ describe("QaArmyApiClient", () => {
     });
   });
 
+  it("passes a 503 platform runner error through with its server message", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      new Response(
+        JSON.stringify({ code: "dependency_unavailable", message: "platform runner not yet available" }),
+        { status: 503, headers: { "content-type": "application/json" } },
+      ),
+    );
+    const client = new QaArmyApiClient("https://api.qa.army", fetchMock);
+    await expect(client.createRun("token", TEST_ID, "run-key-0001", "ios")).rejects.toThrow(
+      /503, dependency_unavailable.*platform runner not yet available/,
+    );
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({ test_id: TEST_ID, platform: "ios" });
+  });
+
   it("rejects Run receipts with untrusted run_url or missing context_hash", async () => {
     const fetchMock = vi.fn<typeof fetch>(async () =>
       new Response(
