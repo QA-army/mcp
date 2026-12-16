@@ -16,6 +16,8 @@ import {
   renderMcpAppCardHtml,
 } from "./mcp-app-cards.js";
 import { VenkatApi, ApiError } from "./api.js";
+import { executionPlatformField } from "./execution-platform.js";
+import { registerScreenGraphTools } from "./screen-graph.js";
 
 const workspaceId = z.string().regex(/^wsp_[a-f0-9]{32}$/);
 const projectId = z.string().regex(/^prj_[a-f0-9]{32}$/);
@@ -221,7 +223,7 @@ export function createVenkatMcpServer(options: VenkatMcpOptions) {
     inputSchema: z.object({ project_id: projectId }), outputSchema: genericOutput, annotations: readOnly,
   }, async ({ project_id }) => result(() => api.operation(`/v1/projects/${encodeURIComponent(project_id)}/tests`)));
   server.registerTool("tests.create", {
-    description: "Create a durable Test and ordered steps in one authorized Project.",
+    description: "Create a durable Test and ordered steps in one authorized Project. Optional platform is web, ios, android, desktop, or mac, and every plan accepts every value. Omit it to keep the platform implied by native_target (web when absent). ios, android, desktop, and mac require the matching native_target. Saving does not start a Run. Server validation errors are passed through.",
     inputSchema: saveTestFields.extend({ project_id: projectId, source_test: sourceTest.optional() }), outputSchema: genericOutput, annotations: mutate,
   }, async ({ project_id, ...body }) => result(() => api.operation(`/v1/projects/${encodeURIComponent(project_id)}/tests`, "POST", body)));
   server.registerTool("tests.get", {
@@ -256,6 +258,7 @@ export function createVenkatMcpServer(options: VenkatMcpOptions) {
     outputSchema: genericOutput,
     annotations: readOnly,
   }, async ({ test_id }) => result(() => api.operation(`/v1/tests/${encodeURIComponent(test_id)}/handoff-mappings`)));
+  registerScreenGraphTools(server, api);
   server.registerTool("runs.list", {
     description: "List authorized Runs for one Test. Filter manual evidence or deployment/PR evidence with trigger; omit it for all Runs. Preserve the filter when paging.",
     inputSchema: z.strictObject({
@@ -275,12 +278,12 @@ export function createVenkatMcpServer(options: VenkatMcpOptions) {
   server.registerTool(
     "runs.create",
     {
-      description: "Create a READY QA.army Run by Test ID. Workspace, Project, Test Group, policy, and credentials are resolved server-side.",
-      inputSchema: z.object({ test_id: testId }),
+      description: "Create a READY QA.army Run by Test ID. Optional platform must be web, ios, android, desktop, or mac and must match the saved Test. Every plan accepts every platform. web starts the existing runner. ios, android, desktop, and mac return HTTP 503 code dependency_unavailable with the message platform runner not yet available, and are not queued. That error is passed through. Workspace, Project, Test Group, policy, and credentials are resolved server-side.",
+      inputSchema: z.object({ test_id: testId, platform: executionPlatformField.optional() }),
       outputSchema: receipt,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     },
-    async ({ test_id }) => result(() => api.create(test_id)),
+    async ({ test_id, platform }) => result(() => api.create(test_id, platform)),
   );
   server.registerTool(
     "runs.get",
@@ -322,9 +325,9 @@ export function createVenkatMcpServer(options: VenkatMcpOptions) {
         uri: FREE_TIER_CARD_URI,
         mimeType: MCP_APP_MIME_TYPE,
         text: renderMcpAppCardHtml({
-          title: "QA.army Free Tier (10 Tests · 100 Cloud Runs/Month)",
-          body: "Execute Web and Mobile Runs on QA.army-managed infrastructure (10 saved Tests, 100 Cloud Runs/month renewing monthly, 2 managed concurrent, uncapped BYOK, 30-day retention). Subsequent free runs are supported via connected provider accounts, or upgrade to Hobby ($39/mo, 150 Runs/mo), Startup ($149/mo, 750 Runs/mo), or Boost ($499/mo, 3,000 Runs/mo).",
-          ctaLabel: "Open Workspace",
+          title: "QA.army Free ($0 · 10 Tests · 100 Runs total)",
+          body: "Free is $0 with 10 saved Tests and 100 Runs total. That allowance does not renew. Web, mobile, desktop, and Mac testing are included on every plan. Get started or Upgrade for a paid plan.",
+          ctaLabel: "Get started",
           ctaHref: "https://app.qa.army/dashboard",
         }),
       }],
@@ -366,7 +369,7 @@ export function createVenkatMcpServer(options: VenkatMcpOptions) {
   );
 
   server.registerTool("billing.free_tier_check", {
-    description: "Check remaining Free Tier allowance (10 saved Tests, 100 Cloud Runs/month renewing monthly, 2 managed concurrent, uncapped BYOK, 30-day retention; subsequent free runs via connected provider accounts) and Hobby/Startup/Boost plans as an interactive MCP App card.",
+    description: "Check remaining Free allowance ($0, 10 saved Tests, 100 Runs total, not renewed, 2 managed concurrent, uncapped BYOK, 30-day retention). Web, mobile, desktop, and Mac testing are included on every plan. Paid plans use Upgrade or Get started.",
     inputSchema: z.strictObject({ workspace_id: workspaceId }),
     outputSchema: genericOutput,
     annotations: readOnly,

@@ -26,7 +26,9 @@ export class VenkatApi {
     private readonly accessToken: string | ApiAccessTokenProvider,
     private readonly request: typeof fetch = fetch,
   ) {}
-  create(testId: string) { return this.call("/v1/runs", "POST", { test_id: testId }) as Promise<RunReceipt>; }
+  create(testId: string, platform?: string) {
+    return this.call("/v1/runs", "POST", platform ? { test_id: testId, platform } : { test_id: testId }) as Promise<RunReceipt>;
+  }
   list(search: URLSearchParams) { return this.operation(`/v1/runs?${search}`); }
   get(runId: string) { return this.call(`/v1/runs/${encodeURIComponent(runId)}`, "GET") as Promise<RunReceipt>; }
   start(runId: string) { return this.call(`/v1/runs/${encodeURIComponent(runId)}/start`, "POST") as Promise<RunReceipt>; }
@@ -68,11 +70,8 @@ export class VenkatApi {
       response = await this.request(url,{...init,headers:{...init.headers,authorization:`Bearer ${replacement}`}});
     }
     if (!response.ok) {
-      let code: string | undefined;
-      if (response.status === 403) {
-        try { const body = record(await response.json()); if (typeof body.code === 'string' && /^[a-z][a-z0-9_]{1,63}$/.test(body.code)) code = body.code; } catch { /* Fixed safe error below. */ }
-      } else await response.body?.cancel().catch(() => undefined);
-      throw new ApiError(response.status,code);
+      const detail = await readApiError(response);
+      throw new ApiError(response.status, detail.code, detail.message);
     }
     if (response.status === 204) return undefined;
     const payload = record(await response.json());
@@ -152,8 +151,41 @@ function frozenTestVersion(value: unknown): number | null {
   return value;
 }
 
+const detailStatuses = new Set([400, 403, 409, 422, 429, 503]);
+
+async function readApiError(response: Response): Promise<{ code?: string; message?: string }> {
+  if (!detailStatuses.has(response.status)) {
+    await response.body?.cancel().catch(() => undefined);
+    return {};
+  }
+  try {
+    const body = record(await response.json());
+    const code = typeof body.code === "string" && /^[a-z][a-z0-9_]{1,63}$/.test(body.code) ? body.code : undefined;
+    const raw = [body.message, body.detail, body.remediation].find((value) => typeof value === "string");
+    const message = typeof raw === "string" ? sanitizeApiDetail(raw) : undefined;
+    return { ...(code ? { code } : {}), ...(message ? { message } : {}) };
+  } catch {
+    return {};
+  }
+}
+
+function sanitizeApiDetail(value: string): string | undefined {
+  const cleaned = value
+    .replace(/Bearer\s+\S+/gi, "Bearer [REDACTED]")
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[REDACTED_EMAIL]")
+    .replace(/[\u0000-\u001f]/g, " ")
+    .trim()
+    .slice(0, 240);
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
 export class ApiError extends Error {
-  constructor(readonly status: number, readonly code?: string) {
-    super(`QA.army API request failed (${status}${code ? `, ${code}` : ''})${code === 'agent_capability_denied' ? ': this operation is outside the claimed agent capability; inspect the supported operation contract' : ''}`);
+  constructor(readonly status: number, readonly code?: string, readonly detail?: string) {
+    const codePart = code ? `, ${code}` : "";
+    const capability = code === "agent_capability_denied" && !detail
+      ? ": this operation is outside the claimed agent capability; inspect the supported operation contract"
+      : "";
+    const detailPart = detail ? `: ${detail}` : capability;
+    super(`QA.army API request failed (${status}${codePart})${detailPart}`);
   }
 }

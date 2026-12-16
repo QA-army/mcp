@@ -92,10 +92,15 @@ export class QaArmyApiClient {
     return value === undefined ? { archived: true } : asRecord(value, "QA.army returned an invalid response");
   }
 
-  async createRun(accessToken: string, testId: string, idempotencyKey?: string): Promise<RunReceipt> {
+  async createRun(
+    accessToken: string,
+    testId: string,
+    idempotencyKey?: string,
+    platform?: "web" | "ios" | "android" | "desktop" | "mac",
+  ): Promise<RunReceipt> {
     const payload = await this.operation(accessToken, "/v1/runs", {
       method: "POST",
-      body: { test_id: testId },
+      body: { test_id: testId, ...(platform ? { platform } : {}) },
       ...(idempotencyKey ? { idempotencyKey } : {}),
     });
     return parseRunReceipt(payload.run);
@@ -168,18 +173,20 @@ export class QaArmyApiClient {
     if (!response.ok) {
       let code: string | undefined;
       let remediation: string | undefined;
-      if (response.status === 403 || response.status === 409 || response.status === 422 || response.status === 429) {
+      if (response.status === 400 || response.status === 403 || response.status === 409 || response.status === 422 || response.status === 429 || response.status === 503) {
         try {
           const errPayload = asRecord(await response.json(), "error");
           if (typeof errPayload.code === "string" && /^[a-z][a-z0-9_]{1,63}$/.test(errPayload.code)) {
             code = errPayload.code;
           }
           const rawMessage =
-            typeof errPayload.remediation === "string"
-              ? errPayload.remediation
-              : typeof errPayload.message === "string"
-                ? errPayload.message
-                : undefined;
+            typeof errPayload.message === "string"
+              ? errPayload.message
+              : typeof errPayload.detail === "string"
+                ? errPayload.detail
+                : typeof errPayload.remediation === "string"
+                  ? errPayload.remediation
+                  : undefined;
           if (rawMessage) {
             remediation = sanitizeSafeText(rawMessage, 240);
           }

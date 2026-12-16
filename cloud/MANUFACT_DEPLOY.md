@@ -55,7 +55,7 @@ After deployment to `https://mcp.qa.army`:
    ```
 3. Run Manufact Cloud Inspector evals against `https://mcp.qa.army/mcp`:
    - Connect via WorkOS OAuth 2.1 PKCE login.
-   - Run `workspaces_list` -> `account_free_tier_status` -> verify `free-tier-status` View renders (`10` saved Tests, `100` Cloud Runs/month, Hobby `$39/mo`, Startup `$149/mo`, Boost `$499/mo`, square `border-radius: 0` cards/buttons).
+   - Run `workspaces_list` -> `account_free_tier_status` -> verify `free-tier-status` View renders (`10` saved Tests, `100` Runs total, not per month; web, mobile, desktop, and Mac on every plan; Hobby `$39/mo`, Startup `$149/mo`, Boost `$499/mo`, square `border-radius: 0` cards/buttons). Paid actions say Upgrade or Get started.
    - Run `runs_get` -> verify `run-verdict` View renders status/duration/steps and `runs_evidence` returns immutable hashes with zero signed S3 URLs.
    - Run `prs_get` -> verify `pr-verification` View renders Regression + Dynamic verdicts and human-review guidance.
 
@@ -66,8 +66,8 @@ After deployment to `https://mcp.qa.army`:
 - **Authentication:** OAuth 2.1 with PKCE + Dynamic Client Registration (`https://heavenly-experience-04.authkit.app`)
 - **Website:** `https://www.qa.army`
 - **Documentation:** `https://docs.qa.army`
-- **Read-Only Tool Hints:** `workspaces_list`, `projects_list`, `tests_list`, `tests_get`, `runs_get`, `runs_evidence`, `prs_list`, `prs_get`, `signals_list`, `account_free_tier_status`
-- **Mutating Tool Hints:** `projects_create`, `tests_create`, `tests_run`, `signals_send`
+- **Read-Only Tool Hints:** `workspaces_list`, `projects_list`, `tests_list`, `tests_get`, `screen_graph_get`, `screen_graph_get_screen`, `screen_graph_journeys`, `runs_get`, `runs_evidence`, `prs_list`, `prs_get`, `signals_list`, `account_free_tier_status`
+- **Mutating Tool Hints:** `projects_create`, `tests_create`, `tests_run`, `screen_graph_crawl`, `signals_send`
 - **Security & Privacy Summary:** No tokens are logged or persisted; `runs_evidence` returns SHA-256 digests and sizes only (never raw signed storage URLs); PR tools report Run evidence only and never auto-approve or auto-merge pull requests.
 
 ## 6. Zero-Lock-In Portable Migration (`Dockerfile`)

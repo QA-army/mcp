@@ -59,7 +59,7 @@ Read [SOUL.md](SOUL.md) and [AGENTS.md](AGENTS.md). Keep tool schemas aligned wi
 
 | Target | Surface | Role of `QA-army/mcp` | Status |
 | --- | --- | --- | --- |
-| **Rung 1–3 — QA.army Cloud** | `https://api.qa.army` ([www.qa.army](https://www.qa.army/pricing)) | Default target today (`$0` Free: **10 saved Tests + 100 Cloud Runs/month** renewing monthly, `2` managed concurrent, `30d` retention; Hobby `$39/mo`: `150` Runs/mo, `2` managed concurrent, `90d`; Startup `$149/mo`: `750` Runs/mo, `5` managed concurrent, `180d`; Boost `$499/mo`: `3,000` Runs/mo, `15` managed concurrent, `365d`; **BYOK concurrency uncapped across all plans**). | **Available** |
+| **Rung 1–3 — QA.army Cloud** | `https://api.qa.army` ([www.qa.army](https://www.qa.army/pricing)) | Default target today (`$0` Free: **10 saved Tests + 100 Runs total**, does not renew, `2` managed concurrent, `30d` retention; web, mobile, desktop, and Mac testing on every plan; Hobby `$39/mo`: `150` Runs/mo, `2` managed concurrent, `90d`; Startup `$149/mo`: `750` Runs/mo, `5` managed concurrent, `180d`; Boost `$499/mo`: `3,000` Runs/mo, `15` managed concurrent, `365d`; **BYOK concurrency uncapped across all plans**). | **Available** |
 | **Rung 0 — Self-Hosted (`AGPL-3.0-only`)** | [`QA-army/qa.army`](https://github.com/QA-army/qa.army) (`localhost`) | Planned local OpenAPI target so coding agents can create Tests and inspect local `Temporal` + `e2e`/`Midscene` Runs against `AGPL-3.0-only` `QA-army/qa.army` (`MIT` subpackages per `NOTICE`) without forwarding cloud WorkOS tokens. | **Planned (`v0.1` bootstrap)** |
 | **Standalone `$0` Device Routing** | [`QA-army/open-device-router`](https://github.com/QA-army/open-device-router) (`odr`) | `odr` (`MIT`) owns raw browser/simulator/emulator session routing; `QA-army/mcp` (`MIT`) owns Test, Group, PR, Bug, and Run API tools. | **Separate (`odr` repo)** |
 | **Rung 4 — Sovereign Edge** | [Perirun (`perirun.com`)](https://perirun.com) | Air-gapped enterprise verification perimeter exposing the canonical HTTPS API inside the customer's network. | **Talk to us** |
@@ -149,7 +149,8 @@ with recovery instructions.
 | Operation | Tool |
 | --- | --- |
 | List/create/read/update Groups | `groups.list`, `groups.create`, `groups.get`, `groups.update` |
-| Create/read/update Tests | `tests.create`, `tests.get`, `tests.update` |
+| Create/read/update Tests | `tests.create`, `tests.get`, `tests.update` (`platform`: `web`, `ios`, `android`, `desktop`, or `mac`) |
+| Crawl/read a screen graph | `screen_graph.crawl`, `screen_graph.get`, `screen_graph.get_screen`, `screen_graph.journeys` |
 | 1-hop verified step handoffs | `tests.handoff_preview`, `tests.handoff_mappings` |
 | Run a saved Test | `runs.create`, then `runs.start` |
 | Inspect result/events | `runs.get`, `runs.watch` |
@@ -164,7 +165,10 @@ metadata. Stale versions are rejected. A Test belongs to one Group; `null`
 selects its Project's Default group. There is no separate membership collection. `groups.run` uses the ordinary
 create/start lifecycle with the explicit selection contract below.
 
-`tests.create` and `tests.update` accept the canonical `SaveTestRequest`.
+`tests.create` and `tests.update` accept the canonical `SaveTestRequest`, including optional `platform` (`web`, `ios`, `android`, `desktop`, `mac`). Every plan accepts every platform. Omit `platform` to keep the value implied by `native_target` (`web` when that binding is absent). `ios`, `android`, `desktop`, and `mac` require the matching `native_target`. Saving does not start a Run.
+
+`runs.create` accepts the same `platform` values. The value must match the saved Test. `web` starts the existing runner. `ios`, `android`, `desktop`, and `mac` are not queued: the API returns HTTP 503, code `dependency_unavailable`, message `platform runner not yet available`. MCP passes that error through.
+
 Use an assigned Test Account for enabled protected steps and the typed
 `onboarding` object for `signup`, `verify_otp` and `verify_link`. Omit
 optional nullable Test settings when appropriate, and preserve configured
@@ -176,6 +180,18 @@ For artifact bytes use the CLI `evidence download` command. MCP does not return
 raw signed URLs or write arbitrary files. Keep any REST artifact-open capability
 out of durable logs and receipts. A missing screenshot cannot be
 substituted with a metadata-only pass.
+
+## Screen graph and journeys
+
+`screen_graph.crawl` calls `POST /v1/screen-graphs` with `Idempotency-Key`. The first call returns 201. The same key returns 200 with `duplicate: true` and does not start another crawl. `max_depth` is 0–4 (default 2) and `page_budget` is 1–12 (default 8). v0 crawls a public web target only. The crawl `run_id` is not a metered Test Run. Screenshot fields are evidence ids and hashes, never image bytes or signed URLs.
+
+`screen_graph.get` is `GET /v1/screen-graphs/{id}`. `screen_graph.get_screen` is `GET /v1/screen-graphs/{id}/screens/{screenId}`. Ids are `sgr_`, `scr_`, `edg_`, and `jny_` plus 32 hex characters.
+
+`screen_graph.journeys` returns the paths stored on that graph. Each journey is `{id, name, edge_ids, to_screen_id}`. There is no platform API that identifies ICP or Personas. The product catalog of critical journeys 1, 2, 3, 5, 10, 15, and 25 is documentation, not this response. A `persona_id` on a crawl is an existing Project persona handle.
+
+The screen-graph route is the unreleased `screen-graph.v0` contract. Until that platform change is released, the API can return 404 or 503, and MCP returns that error.
+
+The hosted server at `https://mcp.qa.army/mcp` is the `cloud/` package in this repo. It exposes the same contracts as `screen_graph_crawl`, `screen_graph_get`, `screen_graph_get_screen`, and `screen_graph_journeys`. Deploying it waits for approval.
 
 ### Explicit Group Run selection
 
