@@ -1,5 +1,7 @@
 # QA.army MCP
 
+[![QA.army MCP server](https://glama.ai/mcp/servers/QA-army/mcp/badge)](https://glama.ai/mcp/servers/QA-army/mcp)
+
 Official Model Context Protocol (MCP) interfaces built by [Perirun](https://perirun.com) for [QA.army](https://www.qa.army/), connecting ChatGPT, Claude, Perplexity, Grok, Muse, Cursor, VS Code, Claude Code, Codex, and other MCP hosts directly to QA.army Workspaces, Projects, Test Groups, Tests, PR verifications, Runs, and QA signals. MIT licensed.
 
 ## Hosted OAuth MCP (`https://mcp.qa.army/mcp`)
