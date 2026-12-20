@@ -277,9 +277,10 @@ describe("QA.army MCP Run parity", () => {
 
     const freeTier = await client.callTool({ name: "billing.free_tier_check", arguments: { workspace_id: workspace } });
     expect(freeTier.isError).not.toBe(true);
-    expect(JSON.stringify(freeTier.structuredContent)).toContain("100 Runs total");
-    expect(JSON.stringify(freeTier.structuredContent)).not.toContain("Runs/month");
-    expect(JSON.stringify(freeTier.structuredContent)).not.toContain("renewing monthly");
+    expect(JSON.stringify(freeTier.structuredContent)).toContain("100 Cloud Runs/mo");
+    expect(JSON.stringify(freeTier.structuredContent)).toContain("renews monthly");
+    expect(JSON.stringify(freeTier.structuredContent)).not.toContain("100 Runs total");
+    expect(JSON.stringify(freeTier.structuredContent)).not.toContain("does not renew");
     expect(freeTier.structuredContent).toMatchObject({
       schema_version: "qa.mcp-app-card.v1",
       card_type: "free_tier_status",
@@ -289,8 +290,8 @@ describe("QA.army MCP Run parity", () => {
         free_tier_allowance: {
           savedTestsLimit: 10,
           includedRunsLimit: 100,
-          runAllowanceType: "total",
-          renewsMonthly: false,
+          runAllowanceType: "monthly",
+          renewsMonthly: true,
           platforms: ["web", "ios", "android", "desktop", "mac"],
           maxConcurrentRuns: 2,
           maxByokConcurrentRuns: null,
@@ -341,10 +342,12 @@ describe("QA.army MCP Run parity", () => {
     expect(htmlCard.contents[0]).toMatchObject({ mimeType: "text/html;profile=mcp-app" });
     const html = (htmlCard.contents[0] as { text: string }).text;
     expect(html).toContain("border-radius: 0");
-    expect(html).toContain("100 Runs total");
+    expect(html).toContain("100 Cloud Runs/mo");
+    expect(html).toContain("renews monthly");
     expect(html).toContain("every plan");
     expect(html).toContain("Get started");
-    expect(html).not.toContain("Runs/month");
+    expect(html).not.toContain("100 Runs total");
+    expect(html).not.toContain("does not renew");
     expect(html).not.toContain("Web and Mobile");
   });
 

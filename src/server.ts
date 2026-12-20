@@ -325,8 +325,8 @@ export function createVenkatMcpServer(options: VenkatMcpOptions) {
         uri: FREE_TIER_CARD_URI,
         mimeType: MCP_APP_MIME_TYPE,
         text: renderMcpAppCardHtml({
-          title: "QA.army Free ($0 · 10 Tests · 100 Runs total)",
-          body: "Free is $0 with 10 saved Tests and 100 Runs total. That allowance does not renew. Web, mobile, desktop, and Mac testing are included on every plan. Get started or Upgrade for a paid plan.",
+          title: "QA.army Free ($0 · 10 Tests · 100 Cloud Runs/mo)",
+          body: "Free is $0 with 10 saved Tests and 100 Cloud Runs/mo (renews monthly). Web, mobile, desktop, and Mac testing are included on every plan. Get started or Upgrade for a paid plan.",
           ctaLabel: "Get started",
           ctaHref: "https://app.qa.army/dashboard",
         }),
@@ -369,7 +369,7 @@ export function createVenkatMcpServer(options: VenkatMcpOptions) {
   );
 
   server.registerTool("billing.free_tier_check", {
-    description: "Check remaining Free allowance ($0, 10 saved Tests, 100 Runs total, not renewed, 2 managed concurrent, uncapped BYOK, 30-day retention). Web, mobile, desktop, and Mac testing are included on every plan. Paid plans use Upgrade or Get started.",
+    description: "Check remaining Free allowance ($0, 10 saved Tests, 100 Cloud Runs/mo, renews monthly, 2 managed concurrent, uncapped BYOK, 30-day retention). Web, mobile, desktop, and Mac testing are included on every plan. Paid plans use Upgrade or Get started.",
     inputSchema: z.strictObject({ workspace_id: workspaceId }),
     outputSchema: genericOutput,
     annotations: readOnly,

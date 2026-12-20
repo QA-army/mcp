@@ -436,7 +436,7 @@ export function registerQaArmyCloudTools(
       name: "account_free_tier_status",
       title: "Workspace Entitlement & Usage",
       description:
-        "Check the current plan name, saved Test allowance (10 on Free), and Cloud Run balance for an authorized Workspace. Free is $0 with 100 Runs total and does not renew. Web, mobile, desktop, and Mac testing are included on every plan.",
+        "Check the current plan name, saved Test allowance (10 on Free), and Cloud Run balance for an authorized Workspace. Free is $0 with 100 Cloud Runs/mo (renews monthly). Web, mobile, desktop, and Mac testing are included on every plan.",
       inputSchema: z.strictObject({ workspace_id: workspaceIdSchema }),
       outputSchema: freeTierStatusOutputSchema,
       annotations: readOnlyAnnotations,
