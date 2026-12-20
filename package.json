@@ -1,6 +1,7 @@
 {
   "name": "@qa-army/mcp",
   "version": "0.1.8",
+  "mcpName": "io.github.QA-army/mcp",
   "private": false,
   "type": "module",
   "imports": {
