@@ -30,7 +30,7 @@ Every MCP request forwards only the verified per-request `ctx.auth.accessToken` 
 
 Interactive Views use `mcp-use/react` (`useToolContext`, `useCallTool`, `useOpenExternal`, `useViewTheme`), follow strict square-corner geometry (`border-radius: 0`), and surface:
 
-- **Free Plan:** `$0` with `10` saved Tests + `100` Runs total (does not renew, `2` managed concurrent Runs, uncapped BYOK, `30d` retention). Web, mobile, desktop, and Mac testing are on every plan. Paid actions say Upgrade or Get started.
+- **Free Plan:** `$0` with `10` saved Tests + `100` Cloud Runs/mo (renews monthly, `2` managed concurrent Runs, uncapped BYOK, `30d` retention). Web, mobile, desktop, and Mac testing are on every plan. Paid actions say Upgrade or Get started.
 - **Paid Plans:** Hobby (`$39/mo · 150 Runs/mo · 2 managed concurrent · 90d`), Startup (`$149/mo · 750 Runs/mo · 5 managed concurrent · 180d`), Boost (`$499/mo · 3,000 Runs/mo · 15 managed concurrent · 365d`; BYOK concurrency uncapped across all plans)
 - **PR Verifications:** Regression + Dynamic suite Run verdicts with `app.qa.army` links (human reviewers approve and merge pull requests)
 
