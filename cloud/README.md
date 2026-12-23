@@ -22,7 +22,7 @@ Every MCP request forwards only the verified per-request `ctx.auth.accessToken` 
 - `projects_list`, `projects_create`
 - `tests_list`, `tests_get`, `tests_create`, `tests_run`
 - `screen_graph_crawl`, `screen_graph_get`, `screen_graph_get_screen`, `screen_graph_journeys`
-- `runs_get` (bound to `views/run-verdict/view.tsx`)
+- `runs_get` (bound to `views/run-verdict/view.tsx`): verdict plus one entry per saved step, joined from the Run's recorded events. A failed step carries its recorded reason. A step with no recorded outcome is `UNKNOWN`, never `PASSED`.
 - `runs_evidence`
 - `prs_list`, `prs_get` (bound to `views/pr-verification/view.tsx`)
 - `signals_send`, `signals_list`

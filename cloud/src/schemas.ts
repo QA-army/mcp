@@ -58,12 +58,14 @@ export const runStatusSchema = z.enum([
 ]);
 
 export const stepOutcomeSchema = z.object({
-  position: z.number().int().nonnegative(),
+  position: z.number().int().nonnegative().describe("Zero-based; step 1 in QA.army is position 0."),
   type: z.string(),
   instruction: z.string(),
-  status: z.string(),
+  status: z
+    .string()
+    .describe("PASSED, FAILED, ERROR, CANCELLED, SKIPPED, RUNNING, PENDING, or UNKNOWN when no outcome was recorded."),
   duration_ms: z.number().int().nonnegative().nullable().optional(),
-  summary: z.string().nullable().optional(),
+  summary: z.string().nullable().optional().describe("For a FAILED or ERROR step, the recorded reason."),
 });
 
 export const evidenceItemSchema = z.object({

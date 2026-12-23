@@ -302,7 +302,7 @@ export function registerQaArmyCloudTools(
       name: "runs_get",
       title: "Get Run Verdict",
       description:
-        "Inspect live Run status and verdict (PASSED, FAILED, ERROR, CANCELLED), step outcomes, and immutable replay link.",
+        "Inspect live Run status and verdict (PASSED, FAILED, ERROR, CANCELLED), each step's outcome with the reason a step failed, and the immutable replay link. A step marked UNKNOWN has no recorded outcome; never report it as passed.",
       inputSchema: z.strictObject({ run_id: runIdSchema }),
       outputSchema: runReceiptSchema,
       annotations: readOnlyAnnotations,
