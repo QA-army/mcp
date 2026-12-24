@@ -23,7 +23,20 @@ Connect directly over Streamable HTTP with interactive QA.army OAuth 2.1 sign-in
   ```sh
   codex mcp add qa-army --url https://mcp.qa.army/mcp
   ```
-- **Cursor / VS Code / ChatGPT / Claude / Perplexity / Grok / Muse custom connectors:** Point your client or custom OAuth MCP connector at `https://mcp.qa.army/mcp` and sign in with your QA.army account.
+- **Cursor:** add to `.cursor/mcp.json` (`CLIENT_ID` is a public identifier, not a secret):
+  ```json
+  {
+    "mcpServers": {
+      "qa-army": {
+        "url": "https://mcp.qa.army/mcp",
+        "auth": {
+          "CLIENT_ID": "client_01MAJFM837ZC3J7RMCTTZRRZCT"
+        }
+      }
+    }
+  }
+  ```
+- **VS Code / ChatGPT / Claude / Perplexity / Grok / Muse custom connectors:** Point your client or custom OAuth MCP connector at `https://mcp.qa.army/mcp` and sign in with your QA.army account.
 
 See [`cloud/README.md`](cloud/README.md) for hosted server architecture and interactive MCP App views.
 

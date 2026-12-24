@@ -29,6 +29,8 @@ Configure these environment variables in Manufact Cloud (no secrets are stored i
 In the WorkOS Dashboard for `heavenly-experience-04.authkit.app`:
 
 1. **Enable Dynamic Client Registration (DCR)** under **Authentication -> OAuth Applications / Connect** so ChatGPT, Claude, Cursor, and MCP Inspector can register OAuth 2.1 PKCE (`S256`) clients dynamically against `https://heavenly-experience-04.authkit.app/oauth2/register`.
+   Also enable **Client ID Metadata Document (CIMD)**. Clients that publish a metadata document, such as Claude, then reuse one identity instead of registering again on every connection.
+   Cursor uses a pre-registered third-party public client (`client_01MAJFM837ZC3J7RMCTTZRRZCT`) with the callbacks `https://www.cursor.com/agents/mcp/oauth/callback` and `http://localhost:8787/callback`. Self-registered clients always show an "unverified" consent screen.
 2. **Register Resource Indicator (RFC 8707):**
    - Resource URI: `https://mcp.qa.army/mcp`
    - Allowed Grant Types: `authorization_code`, `refresh_token`
