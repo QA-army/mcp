@@ -6,6 +6,8 @@ import {
   runIdSchema,
   runReceiptSchema,
 } from "./schemas.js";
+import { projectStepOutcomes, RUN_EVENTS_V2_MEDIA_TYPE, type StepOutcome } from "./run-steps.js";
+import { sanitizeSafeText } from "./safe-text.js";
 import type * as z from "zod";
 
 export type RunReceipt = z.infer<typeof runReceiptSchema>;
@@ -68,6 +70,16 @@ export interface ApiRequestOptions {
   readonly body?: unknown;
   readonly version?: number;
   readonly idempotencyKey?: string;
+  readonly accept?: string;
+}
+
+const RUN_EVENTS_PAGE_LIMIT = 500;
+const MAX_RUN_EVENT_PAGES = 20;
+
+interface RunEventLedger {
+  readonly run: Record<string, unknown>;
+  readonly events: readonly Record<string, unknown>[];
+  readonly terminal: boolean;
 }
 
 /**
@@ -114,9 +126,47 @@ export class QaArmyApiClient {
     return parseRunReceipt(payload.run);
   }
 
+  /**
+   * Read the verdict with per-step outcomes. The event ledger returns its own Run snapshot, so status
+   * and steps agree. If the ledger is unreadable, the verdict still loads and its steps stay UNKNOWN.
+   */
   async getRun(accessToken: string, runId: string): Promise<RunReceipt> {
+    const ledger = await this.readRunEvents(accessToken, runId).catch(() => undefined);
+    if (ledger) {
+      return parseRunReceipt(ledger.run, projectStepOutcomes(ledger.run, ledger.events, ledger.terminal));
+    }
     const payload = await this.operation(accessToken, `/v1/runs/${encodeURIComponent(runId)}`);
-    return parseRunReceipt(payload.run);
+    const run = asRecord(payload.run, "QA.army returned an invalid Run receipt");
+    return parseRunReceipt(run, projectStepOutcomes(run, null, false));
+  }
+
+  private async readRunEvents(accessToken: string, runId: string): Promise<RunEventLedger> {
+    const invalid = "QA.army returned an invalid Run event page";
+    const events: Record<string, unknown>[] = [];
+    let after = 0;
+    for (let page = 0; page < MAX_RUN_EVENT_PAGES; page += 1) {
+      const body = await this.operation(
+        accessToken,
+        `/v1/runs/${encodeURIComponent(runId)}/events?after=${after}&limit=${RUN_EVENTS_PAGE_LIMIT}`,
+        { accept: RUN_EVENTS_V2_MEDIA_TYPE },
+      );
+      const run = asRecord(body.run, invalid);
+      if (body.schema_version !== "run-event-page.v2" || run.id !== runId || !Array.isArray(body.events)) {
+        throw new Error(invalid);
+      }
+      for (const value of body.events) {
+        const event = asRecord(value, invalid);
+        if (event.run_id !== runId) throw new Error(invalid);
+        events.push(event);
+      }
+      if (body.has_more !== true) {
+        return { run, events, terminal: body.terminal === true };
+      }
+      const next = readNonNegInt(body.next_after);
+      if (next === undefined || next <= after) throw new Error(invalid);
+      after = next;
+    }
+    throw new Error(invalid);
   }
 
   async getRunEvidence(accessToken: string, runId: string): Promise<{ run_id: string; evidence: EvidenceItem[] }> {
@@ -150,7 +200,7 @@ export class QaArmyApiClient {
     const url = `${this.baseUrl}${normalizedPath}`;
 
     const headers: Record<string, string> = {
-      accept: "application/json",
+      accept: options.accept ?? "application/json",
       authorization: `Bearer ${accessToken}`,
     };
     if (options.body !== undefined) {
@@ -209,25 +259,9 @@ export class QaArmyApiClient {
   }
 }
 
-export function parseRunReceipt(value: unknown): RunReceipt {
+export function parseRunReceipt(value: unknown, steps?: readonly StepOutcome[]): RunReceipt {
   const run = asRecord(value, "QA.army returned an invalid Run receipt");
   const validatedUrl = validateAppRunUrl(run);
-  const steps = Array.isArray(run.steps)
-    ? run.steps
-        .filter((item): item is Record<string, unknown> => !!item && typeof item === "object" && !Array.isArray(item))
-        .map((step, index) => ({
-          position: typeof step.position === "number" && Number.isInteger(step.position) ? step.position : index,
-          type: typeof step.type === "string" ? step.type : "step",
-          instruction: typeof step.instruction === "string" ? sanitizeSafeText(step.instruction, 500) : "",
-          status: typeof step.status === "string" ? step.status : "UNKNOWN",
-          duration_ms:
-            typeof step.duration_ms === "number" && Number.isInteger(step.duration_ms) && step.duration_ms >= 0
-              ? step.duration_ms
-              : null,
-          summary: typeof step.summary === "string" ? sanitizeSafeText(step.summary, 500) : null,
-        }))
-    : undefined;
-
   const durationMs = computeDurationMs(run);
   const parsed = runReceiptSchema.safeParse({
     id: run.id,
@@ -470,11 +504,4 @@ function asRecord(value: unknown, message: string): Record<string, unknown> {
 
 function readNonNegInt(value: unknown): number | undefined {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : undefined;
-}
-
-function sanitizeSafeText(input: string, maxLen: number): string {
-  return input
-    .replace(/Bearer\s+\S+/gi, "Bearer [REDACTED]")
-    .replace(/https:\/\/[^\s]+X-Amz-[^\s]+/gi, "[REDACTED_SIGNED_URL]")
-    .slice(0, maxLen);
 }
