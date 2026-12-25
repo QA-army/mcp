@@ -49,7 +49,7 @@ export function createQaArmyCloudServer(options: QaArmyCloudServerOptions = {}) 
     description: "Autonomous E2E QA & PR verification for web and mobile products via QA.army.",
     websiteUrl: "https://www.qa.army",
     instructions:
-      "Use QA.army tools to inspect Workspaces, Projects, Tests, Runs, PR verifications, and production QA signals. Never infer Workspace authority or treat missing, error, or historical Runs as merge readiness.",
+      "Use QA.army tools to inspect Workspaces, Projects, Tests, Runs, PR verifications, and production QA signals. For a new user, start with workspaces_list; if none exist, create one with workspaces_create, ask for their web app URL if not yet provided, create a Project with projects_create, save a plain-language Test with tests_create, and run it with tests_run. Never infer Workspace authority or treat missing, error, or historical Runs as merge readiness.",
     basePath: "/mcp",
     publicLandingPage: true,
     ...(options.host !== undefined ? { host: options.host } : {}),

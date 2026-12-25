@@ -246,6 +246,7 @@ describe("QA.army Cloud MCP Server", () => {
     ).tools;
     expect(tools.map((t) => t.name)).toEqual([
       "workspaces_list",
+      "workspaces_create",
       "projects_list",
       "projects_create",
       "tests_list",
@@ -736,5 +737,133 @@ describe("QA.army Cloud MCP Server", () => {
     expect(blockedResult.content[0]?.text).toContain("platform runner not yet available");
     expect(blockedResult.content[0]?.text).toContain("dependency_unavailable");
     expect(apiFetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("exposes onboarding instructions and workspaces_create with validation and Idempotency-Key forwarding", async () => {
+    const apiFetch = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/v1/workspaces") && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            workspace: { id: WORKSPACE_ID, slug: "acme-qa", name: "Acme QA", role: "owner" },
+            current_user: { id: `usr_${"9".repeat(32)}`, display_name: "Diego" },
+          }),
+          { status: 201, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("{}", { status: 404 });
+    });
+
+    const token = "workos_oauth_bearer_token_ws_create";
+    const { server } = createQaArmyCloudServer({
+      apiBaseUrl: "https://api.qa.army",
+      oauth: createMockWorkOSOAuth(token),
+      fetch: apiFetch,
+    });
+    primeTestViews(server);
+    servers.push(server);
+
+    const initRes = await server.fetch(
+      mcpRequest(
+        {
+          jsonrpc: "2.0",
+          id: 50,
+          method: "initialize",
+          params: {
+            protocolVersion: "2025-11-25",
+            capabilities: {},
+            clientInfo: { name: "test", version: "1.0.0" },
+          },
+        },
+        token,
+      ),
+    );
+    const initRpc = await parseMcpResponse(initRes);
+    const instructions = (initRpc.result as { instructions?: string }).instructions ?? "";
+    expect(instructions).toContain("workspaces_list");
+    expect(instructions).toContain("workspaces_create");
+
+    const listRes = await server.fetch(
+      mcpRequest({ jsonrpc: "2.0", id: 51, method: "tools/list", params: {} }, token),
+    );
+    const listRpc = await parseMcpResponse(listRes);
+    const tools = (listRpc.result as { tools: Array<{ name: string; annotations?: Record<string, unknown> }> }).tools;
+    const createTool = tools.find((t) => t.name === "workspaces_create");
+    expect(createTool?.annotations).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: false,
+      openWorldHint: false,
+    });
+
+    const badSlugRes = await server.fetch(
+      mcpRequest(
+        {
+          jsonrpc: "2.0",
+          id: 52,
+          method: "tools/call",
+          params: {
+            name: "workspaces_create",
+            arguments: { display_name: "Diego", name: "Acme QA", slug: "AB" },
+          },
+        },
+        token,
+      ),
+    );
+    const badSlugRpc = await parseMcpResponse(badSlugRes);
+    expect((badSlugRpc.result as { isError?: boolean }).isError).toBe(true);
+    expect(apiFetch).toHaveBeenCalledTimes(0);
+
+    const badSlugCharsRes = await server.fetch(
+      mcpRequest(
+        {
+          jsonrpc: "2.0",
+          id: 53,
+          method: "tools/call",
+          params: {
+            name: "workspaces_create",
+            arguments: { display_name: "Diego", name: "Acme QA", slug: "bad_slug" },
+          },
+        },
+        token,
+      ),
+    );
+    const badSlugCharsRpc = await parseMcpResponse(badSlugCharsRes);
+    expect((badSlugCharsRpc.result as { isError?: boolean }).isError).toBe(true);
+    expect(apiFetch).toHaveBeenCalledTimes(0);
+
+    const createRes = await server.fetch(
+      mcpRequest(
+        {
+          jsonrpc: "2.0",
+          id: 54,
+          method: "tools/call",
+          params: {
+            name: "workspaces_create",
+            arguments: {
+              display_name: "Diego",
+              name: "Acme QA",
+              slug: "acme-qa",
+              request_key: "create-ws-key-01",
+            },
+          },
+        },
+        token,
+      ),
+    );
+    const createRpc = await parseMcpResponse(createRes);
+    expect((createRpc.result as { isError?: boolean }).isError).not.toBe(true);
+    expect(apiFetch).toHaveBeenCalledTimes(1);
+    const [reqUrl, reqInit] = apiFetch.mock.calls[0]!;
+    expect(String(reqUrl)).toBe("https://api.qa.army/v1/workspaces");
+    expect(reqInit?.method).toBe("POST");
+    expect(reqInit?.headers).toMatchObject({
+      authorization: `Bearer ${token}`,
+      "idempotency-key": "create-ws-key-01",
+    });
+    expect(JSON.parse(String(reqInit?.body))).toEqual({
+      display_name: "Diego",
+      name: "Acme QA",
+      slug: "acme-qa",
+    });
   });
 });
