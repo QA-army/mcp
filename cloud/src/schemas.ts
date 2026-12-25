@@ -151,6 +151,32 @@ export const prVerificationOutputSchema = z.object({
   human_review_note: z.string(),
 });
 
+export const workspaceCreateInputSchema = z.strictObject({
+  display_name: z
+    .string()
+    .min(1)
+    .max(80)
+    .describe("Your display name shown inside the Workspace (1-80 characters)."),
+  name: z
+    .string()
+    .min(1)
+    .max(80)
+    .describe("Workspace name (1-80 characters, for example 'Acme QA')."),
+  slug: z
+    .string()
+    .min(3)
+    .max(48)
+    .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, "Expected 3-48 lowercase letters, numbers, or single hyphens")
+    .describe("Unique lowercase URL slug for the Workspace (3-48 chars, lowercase letters, numbers, and single hyphens)."),
+  avatar_url: z
+    .url()
+    .regex(/^https:\/\//)
+    .nullable()
+    .optional()
+    .describe("Optional HTTPS Workspace avatar URL."),
+  request_key: requestKeySchema.optional(),
+});
+
 export const projectCreateInputSchema = z.discriminatedUnion("type", [
   z.strictObject({
     workspace_id: workspaceIdSchema,
