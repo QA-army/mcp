@@ -22,6 +22,7 @@ import {
   testIdSchema,
   testsCreateInputSchema,
   verificationIdSchema,
+  workspaceCreateInputSchema,
   workspaceIdSchema,
 } from "./schemas.js";
 
@@ -111,6 +112,26 @@ export function registerQaArmyCloudTools(
       annotations: readOnlyAnnotations,
     },
     (_input, ctx) => runTool(ctx, (token) => api.operation(token, "/v1/workspaces")),
+  );
+
+  const workspacesCreate = server.tool(
+    {
+      name: "workspaces_create",
+      title: "Create Workspace",
+      description:
+        "Create a new QA.army Workspace (with OWNER membership) for the signed-in account. Call this when workspaces_list returns an empty list before creating a Project or running a Test.",
+      inputSchema: workspaceCreateInputSchema,
+      outputSchema: genericRecordOutputSchema,
+      annotations: mutateClosedAnnotations,
+    },
+    ({ request_key, ...body }, ctx) =>
+      runTool(ctx, (token) =>
+        api.operation(token, "/v1/workspaces", {
+          method: "POST",
+          body,
+          ...(request_key ? { idempotencyKey: request_key } : {}),
+        }),
+      ),
   );
 
   const projectsList = server.tool(
@@ -460,6 +481,7 @@ export function registerQaArmyCloudTools(
 
   return {
     workspacesList,
+    workspacesCreate,
     projectsList,
     projectsCreate,
     testsList,

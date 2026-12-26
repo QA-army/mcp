@@ -69,7 +69,7 @@ After deployment to `https://mcp.qa.army`:
 - **Website:** `https://www.qa.army`
 - **Documentation:** `https://docs.qa.army`
 - **Read-Only Tool Hints:** `workspaces_list`, `projects_list`, `tests_list`, `tests_get`, `screen_graph_get`, `screen_graph_get_screen`, `screen_graph_journeys`, `runs_get`, `runs_evidence`, `prs_list`, `prs_get`, `signals_list`, `account_free_tier_status`
-- **Mutating Tool Hints:** `projects_create`, `tests_create`, `tests_run`, `screen_graph_crawl`, `signals_send`
+- **Mutating Tool Hints:** `workspaces_create`, `projects_create`, `tests_create`, `tests_run`, `screen_graph_crawl`, `signals_send`
 - **Security & Privacy Summary:** No tokens are logged or persisted; `runs_evidence` returns SHA-256 digests and sizes only (never raw signed storage URLs); PR tools report Run evidence only and never auto-approve or auto-merge pull requests.
 
 ## 6. Zero-Lock-In Portable Migration (`Dockerfile`)

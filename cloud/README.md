@@ -16,9 +16,9 @@ Every MCP request forwards only the verified per-request `ctx.auth.accessToken` 
 
 ## Tools & Interactive Views
 
-18 registered tools:
+19 registered tools:
 
-- `workspaces_list`
+- `workspaces_list`, `workspaces_create`
 - `projects_list`, `projects_create`
 - `tests_list`, `tests_get`, `tests_create`, `tests_run`
 - `screen_graph_crawl`, `screen_graph_get`, `screen_graph_get_screen`, `screen_graph_journeys`
