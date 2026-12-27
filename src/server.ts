@@ -208,7 +208,7 @@ export function createVenkatMcpServer(options: VenkatMcpOptions) {
     inputSchema: z.object({ workspace_id: workspaceId }), outputSchema: genericOutput, annotations: readOnly,
   }, async ({ workspace_id }) => result(() => api.operation(`/v1/workspaces/${encodeURIComponent(workspace_id)}/members`)));
   server.registerTool("invitations.create", {
-    description: "Persist pending member invitations in one authorized Workspace. Delivery remains DOGFOOD-PENDING.",
+    description: "Persist pending member invitations in one authorized Workspace.",
     inputSchema: z.object({ workspace_id: workspaceId, emails: z.array(z.email()).min(1).max(20) }),
     outputSchema: genericOutput, annotations: mutate,
   }, async ({ workspace_id, emails }) => result(() => api.operation(`/v1/workspaces/${encodeURIComponent(workspace_id)}/invitations`, "POST", { emails })));

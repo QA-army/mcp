@@ -26,7 +26,16 @@ export const FREE_TIER_ALLOWANCE = Object.freeze({
   byokRequiredOnFree: false,
   paidPlans: [
     { plan: "Hobby", priceUsdMonth: 39, runsPerMonth: 150, maxManagedConcurrentRuns: 2, retentionDays: 90 },
-    { plan: "Startup", priceUsdMonth: 149, runsPerMonth: 750, maxManagedConcurrentRuns: 5, retentionDays: 180 },
+    {
+      plan: "Startup",
+      priceUsdMonth: 249,
+      priceUsdYear: 2_490,
+      launchPriceUsdMonth: 149,
+      launchOffer: "Locked for 12 months for the first 20 teams (monthly billing)",
+      runsPerMonth: 750,
+      maxManagedConcurrentRuns: 5,
+      retentionDays: 180,
+    },
     { plan: "Boost", priceUsdMonth: 499, runsPerMonth: 3_000, maxManagedConcurrentRuns: 15, retentionDays: 365 },
   ],
 });
