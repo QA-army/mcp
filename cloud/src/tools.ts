@@ -106,12 +106,25 @@ export function registerQaArmyCloudTools(
     {
       name: "workspaces_list",
       title: "List Workspaces",
-      description: "List every Workspace authorized for the signed-in QA.army account.",
+      description:
+        "List every Workspace authorized for the signed-in QA.army account. If workspaces is empty, call workspaces_create next to create a Workspace before calling projects_create or tests_create.",
       inputSchema: z.strictObject({}),
       outputSchema: genericRecordOutputSchema,
       annotations: readOnlyAnnotations,
     },
-    (_input, ctx) => runTool(ctx, (token) => api.operation(token, "/v1/workspaces")),
+    (_input, ctx) =>
+      runTool(ctx, async (token) => {
+        const res = await api.operation(token, "/v1/workspaces");
+        const workspaces = (res as { workspaces?: unknown }).workspaces;
+        if (Array.isArray(workspaces) && workspaces.length === 0) {
+          return {
+            ...res,
+            next_action:
+              "No Workspace exists for this QA.army account yet. Call workspaces_create (with display_name, name, and a 3-48 character lowercase hyphenated slug) to create a Workspace before calling projects_create or tests_create.",
+          };
+        }
+        return res;
+      }),
   );
 
   const workspacesCreate = server.tool(

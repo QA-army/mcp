@@ -866,4 +866,53 @@ describe("QA.army Cloud MCP Server", () => {
       slug: "acme-qa",
     });
   });
+
+  it("guides agents to call workspaces_create when workspaces_list returns an empty list", async () => {
+    let returnEmpty = true;
+    const apiFetch = vi.fn<typeof fetch>(async (input) => {
+      if (String(input).endsWith("/v1/workspaces")) {
+        return new Response(
+          JSON.stringify({ workspaces: returnEmpty ? [] : [{ id: WORKSPACE_ID, slug: "acme", name: "Acme" }] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("{}", { status: 404 });
+    });
+
+    const token = "workos_oauth_bearer_token_ws_empty";
+    const { server } = createQaArmyCloudServer({
+      apiBaseUrl: "https://api.qa.army",
+      oauth: createMockWorkOSOAuth(token),
+      fetch: apiFetch,
+    });
+    primeTestViews(server);
+    servers.push(server);
+
+    const listRes = await server.fetch(
+      mcpRequest({ jsonrpc: "2.0", id: 60, method: "tools/list", params: {} }, token),
+    );
+    const listRpc = await parseMcpResponse(listRes);
+    const tools = (listRpc.result as { tools: Array<{ name: string; description?: string }> }).tools;
+    expect(tools.find((t) => t.name === "workspaces_list")?.description).toContain("workspaces_create");
+
+    const emptyRes = await server.fetch(
+      mcpRequest({ jsonrpc: "2.0", id: 61, method: "tools/call", params: { name: "workspaces_list", arguments: {} } }, token),
+    );
+    const emptyRpc = await parseMcpResponse(emptyRes);
+    const emptyResult = emptyRpc.result as { content: Array<{ text: string }>; structuredContent: Record<string, unknown> };
+    expect(JSON.parse(emptyResult.content[0]!.text)).toMatchObject({
+      workspaces: [],
+      next_action: expect.stringContaining("workspaces_create"),
+    });
+    expect(emptyResult.structuredContent.next_action).toEqual(expect.stringContaining("workspaces_create"));
+
+    returnEmpty = false;
+    const filledRes = await server.fetch(
+      mcpRequest({ jsonrpc: "2.0", id: 62, method: "tools/call", params: { name: "workspaces_list", arguments: {} } }, token),
+    );
+    const filledRpc = await parseMcpResponse(filledRes);
+    const filledResult = filledRpc.result as { content: Array<{ text: string }>; structuredContent: Record<string, unknown> };
+    expect(JSON.parse(filledResult.content[0]!.text)).not.toHaveProperty("next_action");
+    expect(filledResult.structuredContent).not.toHaveProperty("next_action");
+  });
 });
