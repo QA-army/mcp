@@ -299,7 +299,7 @@ describe("QA.army MCP Run parity", () => {
           subsequentFreeRunsViaConnectedProviders: true,
           paidPlans: [
             { plan: "Hobby", priceUsdMonth: 39, runsPerMonth: 150 },
-            { plan: "Startup", priceUsdMonth: 149, runsPerMonth: 750 },
+            { plan: "Startup", priceUsdMonth: 249, launchPriceUsdMonth: 149, runsPerMonth: 750 },
             { plan: "Boost", priceUsdMonth: 499, runsPerMonth: 3_000 },
           ],
         },
