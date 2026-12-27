@@ -658,6 +658,37 @@ describe("QA.army MCP Run parity", () => {
       platform: "mac",
     });
   });
+
+  it("guides agents to call workspaces.create when workspaces.list returns an empty list", async () => {
+    let returnEmpty = true;
+    const request = vi.fn<typeof fetch>(async () =>
+      new Response(
+        JSON.stringify({ workspaces: returnEmpty ? [] : [{ id: `wsp_${"1".repeat(32)}`, slug: "acme", name: "Acme" }] }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    const server = createVenkatMcpServer({ baseUrl: "https://api.qa.army", accessToken: "token", request });
+    const client = new Client({ name: "workspace-guidance", version: "1" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await server.connect(b);
+    await client.connect(a);
+    open.push(client, server);
+
+    const listed = await client.listTools();
+    expect(listed.tools.find((t) => t.name === "workspaces.list")?.description).toContain("workspaces.create");
+
+    const empty = await client.callTool({ name: "workspaces.list", arguments: {} });
+    expect(empty.isError).not.toBe(true);
+    expect(empty.structuredContent).toMatchObject({
+      workspaces: [],
+      next_action: expect.stringContaining("workspaces.create"),
+    });
+
+    returnEmpty = false;
+    const filled = await client.callTool({ name: "workspaces.list", arguments: {} });
+    expect(filled.isError).not.toBe(true);
+    expect(filled.structuredContent).not.toHaveProperty("next_action");
+  });
 });
 
 function response(status = "READY", statusCode = 201) {

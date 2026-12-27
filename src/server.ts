@@ -162,10 +162,25 @@ export function createVenkatMcpServer(options: VenkatMcpOptions) {
   server.registerTool('memories.history',{description:'Queue review-required proposals from recent historical Runs.',inputSchema:z.object({project_id:projectId}),outputSchema:genericOutput,annotations:mutate},async({project_id})=>result(()=>api.operation(`/v1/projects/${project_id}/memory/history`,'POST',{})));
   server.registerTool('memories.clear',{description:'Archive this Project memory and disable automatic updates. Historical Run snapshots remain.',inputSchema:z.object({project_id:projectId}),outputSchema:genericOutput,annotations:{readOnlyHint:false,destructiveHint:true,idempotentHint:true}},async({project_id})=>result(()=>api.operation(`/v1/projects/${project_id}/memory`,'DELETE')));
   server.registerTool("workspaces.list", {
-    description: "List every Workspace authorized for the current QA.army account.",
+    description:
+      "List every Workspace authorized for the current QA.army account. If workspaces is empty, call workspaces.create next to create a Workspace before calling projects.create.",
     inputSchema: z.object({}), outputSchema: genericOutput,
     annotations: readOnly,
-  }, async () => result(() => api.operation("/v1/workspaces")));
+  }, async () =>
+    result(async () => {
+      const res = await api.operation("/v1/workspaces");
+      if (res && typeof res === "object" && !Array.isArray(res)) {
+        const workspaces = (res as { workspaces?: unknown }).workspaces;
+        if (Array.isArray(workspaces) && workspaces.length === 0) {
+          return {
+            ...res,
+            next_action:
+              "No Workspace exists for this QA.army account yet. Call workspaces.create (with display_name, name, and a lowercase hyphenated slug) before calling projects.create.",
+          };
+        }
+      }
+      return res;
+    }));
   server.registerTool("workspaces.create", {
     description: "Create a Workspace and OWNER membership for the current account.",
     inputSchema: workspaceCreate, outputSchema: genericOutput,
