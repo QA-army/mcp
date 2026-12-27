@@ -161,7 +161,7 @@ async function readApiError(response: Response): Promise<{ code?: string; messag
   try {
     const body = record(await response.json());
     const code = typeof body.code === "string" && /^[a-z][a-z0-9_]{1,63}$/.test(body.code) ? body.code : undefined;
-    const raw = [body.message, body.detail, body.remediation].find((value) => typeof value === "string");
+    const raw = [body.message, body.detail, body.remediation, body.title].find((value) => typeof value === "string");
     const message = typeof raw === "string" ? sanitizeApiDetail(raw) : undefined;
     return { ...(code ? { code } : {}), ...(message ? { message } : {}) };
   } catch {
