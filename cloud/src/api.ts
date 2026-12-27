@@ -236,7 +236,9 @@ export class QaArmyApiClient {
                 ? errPayload.detail
                 : typeof errPayload.remediation === "string"
                   ? errPayload.remediation
-                  : undefined;
+                  : typeof errPayload.title === "string"
+                    ? errPayload.title // The REST API sends problem+json, which carries its reason in `title`.
+                    : undefined;
           if (rawMessage) {
             remediation = sanitizeSafeText(rawMessage, 240);
           }

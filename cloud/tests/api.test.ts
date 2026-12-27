@@ -57,6 +57,19 @@ describe("resolveCanonicalApiBaseUrl", () => {
 });
 
 describe("QaArmyApiClient", () => {
+  it("keeps the reason from a problem+json title, so an agent can fix a refused Run", async () => {
+    const reason = "This Test has nothing to check, so it can never pass. Add an assert step that says what should be visible, or an expected result on an action, then run it again.";
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      new Response(
+        JSON.stringify({ type: "https://app.qa.army/problems/validation_error", title: reason, status: 400, code: "validation_error" }),
+        { status: 400, headers: { "content-type": "application/problem+json" } },
+      ),
+    );
+    const client = new QaArmyApiClient("https://api.qa.army", fetchMock);
+    await expect(client.operation("token", "/v1/runs", { method: "POST", body: { test_id: "tst_x" }, idempotencyKey: "req_key_12345678" }))
+      .rejects.toThrow(`QA.army API request failed (400, validation_error): ${reason.slice(0, 240)}`);
+  });
+
   it("forwards bearer token, preserves idempotency and version headers, and never leaks tokens in errors", async () => {
     const secretToken = "workos_secret_jwt_token_value";
     const fetchMock = vi.fn<typeof fetch>(async () =>
