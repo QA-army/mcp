@@ -1,5 +1,6 @@
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { buildFreeTierCard, FREE_TIER_ALLOWANCE } from "../src/mcp-app-cards.js";
 import { createVenkatMcpServer } from "../src/server.js";
 
 const open: Array<{ close(): Promise<void> }> = [];
@@ -349,6 +350,114 @@ describe("QA.army MCP Run parity", () => {
     expect(html).not.toContain("100 Runs total");
     expect(html).not.toContain("does not renew");
     expect(html).not.toContain("Web and Mobile");
+  });
+
+  it("does not invent a 100 of 100 Run balance when dashboard usage omits runs_remaining", async () => {
+    const workspace = `wsp_${"2".repeat(32)}`;
+    const dashboards: ReadonlyArray<Readonly<Record<string, unknown>>> = [
+      {},
+      { usage: {} },
+      { usage: { plan_name: "Free", runs_remaining: null } },
+      { usage: { plan_name: "Hobby", included_runs: 150, runs_remaining: null } },
+      { usage: { plan_name: "Enterprise", runs_remaining: null } },
+    ];
+
+    for (const dashboard of dashboards) {
+      const card = buildFreeTierCard(workspace, dashboard);
+      expect(card.summary).toContain("Cloud Run balance unavailable");
+      expect(card.summary).not.toContain(`${FREE_TIER_ALLOWANCE.includedRunsLimit} of ${FREE_TIER_ALLOWANCE.includedRunsLimit} `);
+      expect(card.summary).not.toContain("150 of 150 ");
+      expect(card.metadata.runs_remaining).toBeNull();
+    }
+
+    const request = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({
+      workspace: { id: workspace, slug: "acme", name: "Acme", role: "owner" },
+      usage: { plan_name: "Free", runs_remaining: null },
+    }), { status: 200, headers: { "content-type": "application/json" } }));
+    const server = createVenkatMcpServer({ baseUrl: "https://api.qa.army", accessToken: "token", request });
+    const client = new Client({ name: "usage-missing-test", version: "1.0.0" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await server.connect(b); await client.connect(a);
+    open.push(client, server);
+
+    const res = await client.callTool({ name: "billing.free_tier_check", arguments: { workspace_id: workspace } });
+    expect(res.isError).not.toBe(true);
+    expect(res.structuredContent).toMatchObject({
+      title: "Free Tier Allowance",
+      summary: expect.stringContaining("Cloud Run balance unavailable for Free plan"),
+      metadata: {
+        plan_name: "Free",
+        runs_remaining: null,
+      },
+    });
+    expect((res.structuredContent as { summary: string }).summary).not.toContain("100 of 100 ");
+  });
+
+  it("renders paid Workspace plan names and included_runs denominators instead of Free 100-Run limits", async () => {
+    const workspace = `wsp_${"2".repeat(32)}`;
+    const cases = [
+      { plan_name: "Hobby", included_runs: 150, runs_remaining: 0, concurrency: "2 managed concurrent Runs", retention: "90-day retention" },
+      { plan_name: "Startup", included_runs: 750, runs_remaining: 420, concurrency: "5 managed concurrent Runs", retention: "180-day retention" },
+      { plan_name: "Boost", included_runs: 3_000, runs_remaining: 3_000, concurrency: "15 managed concurrent Runs", retention: "365-day retention" },
+      { plan_name: "Enterprise", included_runs: 10_000, runs_remaining: 9_250, concurrency: null, retention: null },
+    ] as const;
+
+    for (const c of cases) {
+      const card = buildFreeTierCard(workspace, {
+        workspace: { id: workspace, slug: "acme" },
+        usage: { plan_name: c.plan_name, included_runs: c.included_runs, runs_remaining: c.runs_remaining },
+      });
+      expect(card.title).toBe(`${c.plan_name} Tier Allowance`);
+      expect(card.summary).toContain(`${c.runs_remaining} of ${c.included_runs} Cloud Runs/mo remaining on ${c.plan_name}`);
+      expect(card.summary).not.toContain(`of ${FREE_TIER_ALLOWANCE.includedRunsLimit} `);
+      expect(card.summary).not.toContain("10 saved Tests");
+      if (c.concurrency) expect(card.summary).toContain(c.concurrency);
+      if (c.retention) expect(card.summary).toContain(c.retention);
+      expect(card.metadata).toMatchObject({
+        plan_name: c.plan_name,
+        included_runs: c.included_runs,
+        runs_remaining: c.runs_remaining,
+      });
+    }
+
+    // Paid plan where API omits included_runs still falls back to that paid plan's allowance (not 100),
+    // and unknown paid plan without included_runs omits any fabricated denominator.
+    const hobbyWithoutIncluded = buildFreeTierCard(workspace, {
+      usage: { plan_name: "Hobby", runs_remaining: 100 },
+    });
+    expect(hobbyWithoutIncluded.summary).toContain("100 of 150 Cloud Runs/mo remaining on Hobby");
+    expect(hobbyWithoutIncluded.summary).not.toContain("of 100 ");
+
+    const enterpriseWithoutIncluded = buildFreeTierCard(workspace, {
+      usage: { plan_name: "Enterprise", runs_remaining: 500 },
+    });
+    expect(enterpriseWithoutIncluded.summary).toContain("500 Cloud Runs/mo remaining on Enterprise");
+    expect(enterpriseWithoutIncluded.summary).not.toContain("of 100 ");
+    expect(enterpriseWithoutIncluded.metadata.included_runs).toBeNull();
+
+    // End-to-end tool call for a paid Workspace with 0 Runs remaining.
+    const request = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({
+      workspace: { id: workspace, slug: "acme", name: "Acme", role: "owner" },
+      usage: { usage_status: "AUTHORITATIVE", plan_name: "Hobby", included_runs: 150, runs_consumed: 150, runs_reserved: 0, runs_remaining: 0, resets_at: null },
+    }), { status: 200, headers: { "content-type": "application/json" } }));
+    const server = createVenkatMcpServer({ baseUrl: "https://api.qa.army", accessToken: "token", request });
+    const client = new Client({ name: "paid-plan-test", version: "1.0.0" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await server.connect(b); await client.connect(a);
+    open.push(client, server);
+
+    const res = await client.callTool({ name: "billing.free_tier_check", arguments: { workspace_id: workspace } });
+    expect(res.isError).not.toBe(true);
+    expect(res.structuredContent).toMatchObject({
+      title: "Hobby Tier Allowance",
+      summary: expect.stringContaining("0 of 150 Cloud Runs/mo remaining on Hobby"),
+      metadata: {
+        plan_name: "Hobby",
+        included_runs: 150,
+        runs_remaining: 0,
+      },
+    });
+    expect((res.structuredContent as { summary: string }).summary).not.toContain("of 100 ");
   });
 
   it("dispatches signals.send and signals.list against /v1/projects/{id}/signals", async () => {

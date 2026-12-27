@@ -50,18 +50,96 @@ export interface McpAppCardPayload {
   readonly metadata: Readonly<Record<string, unknown>>;
 }
 
+function readNonNegNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
 export function buildFreeTierCard(
   workspaceId: string,
   dashboard: Readonly<Record<string, unknown>>,
 ): McpAppCardPayload {
-  const usage = (dashboard.usage && typeof dashboard.usage === "object"
-    ? dashboard.usage
-    : {}) as Readonly<Record<string, unknown>>;
-  const remaining = typeof usage.runs_remaining === "number" ? usage.runs_remaining : FREE_TIER_ALLOWANCE.includedRunsLimit;
-  const planName = typeof usage.plan_name === "string" ? usage.plan_name : "Free";
+  const usage = (
+    dashboard.usage && typeof dashboard.usage === "object" && !Array.isArray(dashboard.usage)
+      ? dashboard.usage
+      : {}
+  ) as Readonly<Record<string, unknown>>;
+  const rawPlanName = typeof usage.plan_name === "string" ? usage.plan_name.trim() : "";
+  const hasExplicitPlan = rawPlanName.length > 0;
+  const planName = hasExplicitPlan ? rawPlanName : FREE_TIER_ALLOWANCE.plan;
+  const normalizedPlan = planName.toLowerCase();
+  const isFreePlan = normalizedPlan === FREE_TIER_ALLOWANCE.plan.toLowerCase();
+  const matchedPaidPlan = isFreePlan
+    ? undefined
+    : FREE_TIER_ALLOWANCE.paidPlans.find((item) => item.plan.toLowerCase() === normalizedPlan);
+
+  const explicitIncludedRuns = readNonNegNumber(usage.included_runs);
+  const includedRuns =
+    explicitIncludedRuns ??
+    (isFreePlan
+      ? FREE_TIER_ALLOWANCE.includedRunsLimit
+      : matchedPaidPlan?.runsPerMonth ?? null);
+
+  const explicitRemaining = readNonNegNumber(usage.runs_remaining);
+  const runsConsumed = readNonNegNumber(usage.runs_consumed);
+  const runsReserved = readNonNegNumber(usage.runs_reserved);
+  const remaining =
+    explicitRemaining ??
+    (usage.runs_remaining === undefined &&
+    explicitIncludedRuns !== null &&
+    runsConsumed !== null &&
+    runsReserved !== null
+      ? Math.max(0, explicitIncludedRuns - runsConsumed - runsReserved)
+      : null);
+
+  const savedTestsLimit = readNonNegNumber(usage.saved_tests_limit);
+  const maxConcurrentRuns =
+    readNonNegNumber(usage.max_concurrent_runs) ??
+    (isFreePlan ? FREE_TIER_ALLOWANCE.maxConcurrentRuns : matchedPaidPlan?.maxManagedConcurrentRuns ?? null);
+  const retentionDays =
+    readNonNegNumber(usage.retention_days) ??
+    (isFreePlan ? FREE_TIER_ALLOWANCE.retentionDays : matchedPaidPlan?.retentionDays ?? null);
+
+  const detailParts: string[] = [];
+  if (isFreePlan) {
+    detailParts.push(`${savedTestsLimit ?? FREE_TIER_ALLOWANCE.savedTestsLimit} saved Tests`);
+  } else if (savedTestsLimit !== null) {
+    detailParts.push(`${savedTestsLimit} saved Tests`);
+  } else if (matchedPaidPlan) {
+    detailParts.push("unlimited saved Tests");
+  }
+  detailParts.push("renews monthly");
+  if (maxConcurrentRuns !== null) {
+    detailParts.push(`${maxConcurrentRuns} managed concurrent Runs`);
+  }
+  detailParts.push("uncapped BYOK");
+  if (retentionDays !== null) {
+    detailParts.push(`${retentionDays}-day retention`);
+  }
+  const detailsText = detailParts.join(", ");
+
+  let summary: string;
+  if (remaining !== null) {
+    const balance =
+      includedRuns !== null
+        ? `${remaining} of ${includedRuns} Cloud Runs/mo remaining`
+        : `${remaining} Cloud Runs/mo remaining`;
+    const planSuffix = isFreePlan ? "" : ` on ${planName}`;
+    summary = `${balance}${planSuffix} (${detailsText}). Web, mobile, desktop, and Mac testing are included on every plan.`;
+  } else if (!hasExplicitPlan) {
+    summary = `Cloud Run balance unavailable (Free allowance: ${FREE_TIER_ALLOWANCE.includedRunsLimit} Cloud Runs/mo, ${detailsText}). Web, mobile, desktop, and Mac testing are included on every plan.`;
+  } else if (includedRuns !== null) {
+    summary = `Cloud Run balance unavailable for ${planName} plan (${includedRuns} Cloud Runs/mo, ${detailsText}). Web, mobile, desktop, and Mac testing are included on every plan.`;
+  } else {
+    summary = `Cloud Run balance unavailable for ${planName} plan (${detailsText}). Web, mobile, desktop, and Mac testing are included on every plan.`;
+  }
+
   const slug =
-    dashboard.workspace && typeof dashboard.workspace === "object" && typeof (dashboard.workspace as Record<string, unknown>).slug === "string"
-      ? (dashboard.workspace as Record<string, unknown>).slug as string
+    dashboard.workspace &&
+    typeof dashboard.workspace === "object" &&
+    !Array.isArray(dashboard.workspace) &&
+    typeof (dashboard.workspace as Record<string, unknown>).slug === "string" &&
+    ((dashboard.workspace as Record<string, unknown>).slug as string).length > 0
+      ? ((dashboard.workspace as Record<string, unknown>).slug as string)
       : workspaceId;
 
   return {
@@ -69,7 +147,7 @@ export function buildFreeTierCard(
     card_type: "free_tier_status",
     resource_uri: FREE_TIER_CARD_URI,
     title: `${planName} Tier Allowance`,
-    summary: `${remaining} of 100 Cloud Runs/mo remaining (10 saved Tests, renews monthly, 2 managed concurrent Runs, uncapped BYOK, 30-day retention). Web, mobile, desktop, and Mac testing are included on every plan.`,
+    summary,
     actions: [
       { label: "Get started", url: `https://app.qa.army/dashboard/${encodeURIComponent(slug)}/projects`, kind: "primary" },
       { label: "Upgrade", url: "https://app.qa.army/dashboard", kind: "secondary" },
@@ -78,6 +156,7 @@ export function buildFreeTierCard(
     metadata: {
       workspace_id: workspaceId,
       plan_name: planName,
+      included_runs: explicitIncludedRuns ?? (remaining !== null || hasExplicitPlan ? includedRuns : null),
       runs_remaining: remaining,
       free_tier_allowance: FREE_TIER_ALLOWANCE,
       usage,
