@@ -9,6 +9,10 @@ on:
 permissions:
   pull-requests: write # to comment the report on the pull request
 
+concurrency:
+  group: publishing-checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   checklist:
     runs-on: ubuntu-latest
