@@ -70,8 +70,9 @@ export class VenkatApi {
       response = await this.request(url,{...init,headers:{...init.headers,authorization:`Bearer ${replacement}`}});
     }
     if (!response.ok) {
+      const retryAfterMs = response.status === 429 ? parseRetryAfterMs(response.headers.get("retry-after")) : undefined;
       const detail = await readApiError(response);
-      throw new ApiError(response.status, detail.code, detail.message);
+      throw new ApiError(response.status, detail.code, detail.message, retryAfterMs);
     }
     if (response.status === 204) return undefined;
     const payload = record(await response.json());
@@ -179,8 +180,31 @@ function sanitizeApiDetail(value: string): string | undefined {
   return cleaned.length > 0 ? cleaned : undefined;
 }
 
+const MAX_RETRY_AFTER_MS = 30_000;
+
+function parseRetryAfterMs(header: string | null): number | undefined {
+  if (!header) return undefined;
+  const trimmed = header.trim();
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    if (Number.isFinite(seconds) && seconds >= 0) {
+      return Math.min(Math.ceil(seconds * 1_000), MAX_RETRY_AFTER_MS);
+    }
+  }
+  const timestamp = Date.parse(trimmed);
+  if (Number.isFinite(timestamp)) {
+    return Math.max(0, Math.min(timestamp - Date.now(), MAX_RETRY_AFTER_MS));
+  }
+  return undefined;
+}
+
 export class ApiError extends Error {
-  constructor(readonly status: number, readonly code?: string, readonly detail?: string) {
+  constructor(
+    readonly status: number,
+    readonly code?: string,
+    readonly detail?: string,
+    readonly retryAfterMs?: number,
+  ) {
     const codePart = code ? `, ${code}` : "";
     const capability = code === "agent_capability_denied" && !detail
       ? ": this operation is outside the claimed agent capability; inspect the supported operation contract"
