@@ -8,6 +8,12 @@ type JsonObject = Readonly<Record<string, unknown>>;
 /** Normalized Run ledger. The default JSON representation carries Run lifecycle states only. */
 export const RUN_EVENTS_V2_MEDIA_TYPE = "application/vnd.venkat.run-events.v2+json";
 
+/**
+ * Every event kind `projectStepOutcomes` reads. `attempt.state` opens each attempt, so it keeps the
+ * latest attempt known before that attempt records a step. Add a kind here before reading it below.
+ */
+export const STEP_OUTCOME_EVENT_KINDS: readonly string[] = ["attempt.state", "step.state", "assertion", "result.final"];
+
 const STEP_OUTCOMES = new Set(["PASSED", "FAILED", "ERROR", "CANCELLED", "SKIPPED"]);
 const REASON_CODE = /^[A-Z][A-Z0-9_]{1,63}$/;
 
