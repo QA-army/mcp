@@ -13,7 +13,7 @@
   "scripts": {
     "build": "node scripts/verify-cli-auth.mjs && tsc --project tsconfig.json",
     "prepack": "npm run build",
-    "test": "vitest run tests/server.test.ts",
+    "test": "vitest run tests/server.test.ts tests/agent-access-token.test.ts",
     "typecheck": "tsc --project tsconfig.json --noEmit",
     "validate": "npm run typecheck && npm run test && npm run build"
   },
