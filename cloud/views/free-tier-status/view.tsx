@@ -51,7 +51,11 @@ export default function FreeTierStatusView() {
               {data.workspace_name}
             </div>
           </div>
-          <SquareBadge label={data.plan_name} status="PASSED" theme={theme} />
+          <SquareBadge
+            label={data.plan_name ?? "Unavailable"}
+            status={data.plan_name ? "PASSED" : "CANCELLED"}
+            theme={theme}
+          />
         </div>
 
         <div
@@ -73,13 +77,23 @@ export default function FreeTierStatusView() {
           <div style={{ borderRadius: 0, backgroundColor: palette.subtleBg, border: `1px solid ${palette.border}`, padding: "10px" }}>
             <div style={{ fontSize: "11px", color: palette.muted }}>Saved Tests Limit</div>
             <div style={{ fontSize: "18px", fontWeight: 700, marginTop: "2px" }}>
-              {data.saved_tests_used !== null ? `${data.saved_tests_used} / ${data.saved_tests_limit}` : `${data.saved_tests_limit} max`}
+              {data.saved_tests_limit !== null
+                ? data.saved_tests_used !== null
+                  ? `${data.saved_tests_used} / ${data.saved_tests_limit}`
+                  : `${data.saved_tests_limit} max`
+                : data.usage_status === "AUTHORITATIVE" && data.plan_name !== null
+                  ? data.saved_tests_used !== null
+                    ? `${data.saved_tests_used} / Unlimited`
+                    : "Unlimited"
+                  : data.saved_tests_used !== null
+                    ? `${data.saved_tests_used} used`
+                    : "Unavailable"}
             </div>
           </div>
           <div style={{ borderRadius: 0, backgroundColor: palette.subtleBg, border: `1px solid ${palette.border}`, padding: "10px" }}>
             <div style={{ fontSize: "11px", color: palette.muted }}>Concurrency</div>
             <div style={{ fontSize: "18px", fontWeight: 700, marginTop: "2px" }}>
-              {data.max_concurrent_runs} parallel
+              {data.max_concurrent_runs !== null ? `${data.max_concurrent_runs} parallel` : "Unavailable"}
             </div>
           </div>
         </div>

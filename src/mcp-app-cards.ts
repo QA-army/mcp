@@ -57,19 +57,50 @@ export function buildFreeTierCard(
   const usage = (dashboard.usage && typeof dashboard.usage === "object"
     ? dashboard.usage
     : {}) as Readonly<Record<string, unknown>>;
-  const remaining = typeof usage.runs_remaining === "number" ? usage.runs_remaining : FREE_TIER_ALLOWANCE.includedRunsLimit;
-  const planName = typeof usage.plan_name === "string" ? usage.plan_name : "Free";
+  const rawUsageStatus =
+    typeof usage.usage_status === "string" && usage.usage_status.length > 0
+      ? usage.usage_status
+      : typeof usage.status === "string" && usage.status.length > 0
+        ? usage.status
+        : "UNAVAILABLE";
+  const rawRemaining =
+    typeof usage.runs_remaining === "number" && Number.isFinite(usage.runs_remaining) && usage.runs_remaining >= 0
+      ? usage.runs_remaining
+      : null;
+  const isAuthoritative = rawUsageStatus === "AUTHORITATIVE" && rawRemaining !== null;
+  const remaining = isAuthoritative ? rawRemaining : null;
+  const usageStatus = isAuthoritative ? "AUTHORITATIVE" : "UNAVAILABLE";
+  const planName = typeof usage.plan_name === "string" && usage.plan_name.trim().length > 0 ? usage.plan_name.trim() : null;
+  const includedRuns =
+    typeof usage.included_runs === "number" && Number.isFinite(usage.included_runs) && usage.included_runs >= 0
+      ? usage.included_runs
+      : planName?.toLowerCase() === "free"
+        ? FREE_TIER_ALLOWANCE.includedRunsLimit
+        : null;
   const slug =
     dashboard.workspace && typeof dashboard.workspace === "object" && typeof (dashboard.workspace as Record<string, unknown>).slug === "string"
       ? (dashboard.workspace as Record<string, unknown>).slug as string
       : workspaceId;
 
+  const title = planName ? `${planName} Tier Allowance` : "Workspace Allowance";
+  let summary: string;
+  if (remaining === null) {
+    summary = `Balance unavailable${planName ? ` (${planName} plan)` : ""}. Cloud Run usage could not be verified right now. Web, mobile, desktop, and Mac testing are included on every plan.`;
+  } else if (planName === null || planName.toLowerCase() === "free") {
+    const limitLabel = includedRuns ?? FREE_TIER_ALLOWANCE.includedRunsLimit;
+    summary = `${remaining} of ${limitLabel} Cloud Runs/mo remaining (10 saved Tests, renews monthly, 2 managed concurrent Runs, uncapped BYOK, 30-day retention). Web, mobile, desktop, and Mac testing are included on every plan.`;
+  } else if (includedRuns !== null) {
+    summary = `${remaining} of ${includedRuns} Cloud Runs/mo remaining on ${planName} (renews monthly). Web, mobile, desktop, and Mac testing are included on every plan.`;
+  } else {
+    summary = `${remaining} Cloud Runs/mo remaining on ${planName} (renews monthly). Web, mobile, desktop, and Mac testing are included on every plan.`;
+  }
+
   return {
     schema_version: "qa.mcp-app-card.v1",
     card_type: "free_tier_status",
     resource_uri: FREE_TIER_CARD_URI,
-    title: `${planName} Tier Allowance`,
-    summary: `${remaining} of 100 Cloud Runs/mo remaining (10 saved Tests, renews monthly, 2 managed concurrent Runs, uncapped BYOK, 30-day retention). Web, mobile, desktop, and Mac testing are included on every plan.`,
+    title,
+    summary,
     actions: [
       { label: "Get started", url: `https://app.qa.army/dashboard/${encodeURIComponent(slug)}/projects`, kind: "primary" },
       { label: "Upgrade", url: "https://app.qa.army/dashboard", kind: "secondary" },
@@ -78,6 +109,7 @@ export function buildFreeTierCard(
     metadata: {
       workspace_id: workspaceId,
       plan_name: planName,
+      usage_status: usageStatus,
       runs_remaining: remaining,
       free_tier_allowance: FREE_TIER_ALLOWANCE,
       usage,
@@ -117,7 +149,7 @@ export function buildIntegrationsConnectCard(input: {
   readonly provider?: string;
 }): McpAppCardPayload {
   const path = input.workspaceSlug
-    ? `/dashboard/${encodeURIComponent(input.workspaceSlug)}/projects/${encodeURIComponent(input.projectId)}/integrations`
+    ? `/dashboard/${encodeURIComponent(input.workspaceSlug)}/projects/${encodeURIComponent(input.projectId)}/integrations?tab=handoff`
     : `/dashboard`;
   const url = `https://app.qa.army${path}`;
   return {
@@ -125,14 +157,19 @@ export function buildIntegrationsConnectCard(input: {
     card_type: "integrations_connect",
     resource_uri: INTEGRATIONS_CONNECT_CARD_URI,
     title: "Connect Integrations & Optional BYOK",
-    summary: "Connect GitHub, Vercel, or optional BYOK provider keys (recording pauses automatically during secret entry).",
+    summary: "Connect GitHub, Vercel, or optional BYOK provider keys in the KMS-encrypted vault (direct vault entry does not open a recorded browser session; during an active Run, use Live View capture-handoff pause to withhold live frames and redact events).",
     actions: [
       { label: "Open Integrations", url, kind: "primary" },
     ],
     metadata: {
       project_id: input.projectId,
       ...(input.provider ? { provider: input.provider } : {}),
-      recording_paused_on_human_connect: true,
+      integrations_handoff_url: url,
+      capture_handoff_controls: {
+        active_run_pause_supported: true,
+        direct_vault_without_browser: true,
+        automatic_pause_on_page_open: false,
+      },
       kms_encrypted_vault: true,
     },
   };

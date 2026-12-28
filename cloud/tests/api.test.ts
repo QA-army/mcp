@@ -335,6 +335,168 @@ describe("QaArmyApiClient", () => {
     expect(statusAlias.usage_status).toBe("AUTHORITATIVE");
     expect(statusAlias.runs_remaining).toBe(88);
   });
+
+  it("does not substitute Free-tier caps for paid Workspaces or UNAVAILABLE projections", () => {
+    const missingUsage = normalizeFreeTierStatus(WORKSPACE_ID, {
+      workspace: { id: WORKSPACE_ID, slug: "acme", name: "Acme QA" },
+    });
+    expect(missingUsage.plan_name).toBeNull();
+    expect(missingUsage.saved_tests_limit).toBeNull();
+    expect(missingUsage.max_concurrent_runs).toBeNull();
+    expect(missingUsage.max_fix_draft_prs).toBeNull();
+
+    const explicitUnavailable = normalizeFreeTierStatus(WORKSPACE_ID, {
+      workspace: { id: WORKSPACE_ID, slug: "acme", name: "Acme QA" },
+      usage: {
+        usage_status: "UNAVAILABLE",
+        plan_name: null,
+        included_runs: 100,
+        runs_consumed: 0,
+        runs_reserved: 0,
+        runs_remaining: 100,
+        resets_at: null,
+      },
+    });
+    expect(explicitUnavailable.usage_status).toBe("UNAVAILABLE");
+    expect(explicitUnavailable.plan_name).toBeNull();
+    expect(explicitUnavailable.runs_remaining).toBeNull();
+    expect(explicitUnavailable.saved_tests_limit).toBeNull();
+    expect(explicitUnavailable.max_concurrent_runs).toBeNull();
+    expect(explicitUnavailable.max_fix_draft_prs).toBeNull();
+
+    const hobby = normalizeFreeTierStatus(WORKSPACE_ID, {
+      workspace: { id: WORKSPACE_ID, slug: "acme", name: "Acme QA" },
+      usage: {
+        usage_status: "AUTHORITATIVE",
+        plan_name: "Hobby",
+        included_runs: 150,
+        runs_consumed: 10,
+        runs_reserved: 0,
+        runs_remaining: 140,
+        resets_at: "2027-01-01T00:00:00.000Z",
+      },
+    });
+    expect(hobby.plan_name).toBe("Hobby");
+    expect(hobby.saved_tests_limit).toBeNull();
+    expect(hobby.max_concurrent_runs).toBe(2);
+    expect(hobby.max_fix_draft_prs).toBeNull();
+    expect(hobby.included_runs_limit).toBe(150);
+    expect(hobby.runs_remaining).toBe(140);
+
+    const startup = normalizeFreeTierStatus(WORKSPACE_ID, {
+      workspace: { id: WORKSPACE_ID, slug: "acme", name: "Acme QA" },
+      usage: {
+        usage_status: "AUTHORITATIVE",
+        plan_name: "Startup",
+        included_runs: 750,
+        runs_consumed: 50,
+        runs_reserved: 5,
+        runs_remaining: 695,
+        resets_at: "2027-01-01T00:00:00.000Z",
+      },
+    });
+    expect(startup.plan_name).toBe("Startup");
+    expect(startup.saved_tests_limit).toBeNull();
+    expect(startup.max_concurrent_runs).toBe(5);
+    expect(startup.max_fix_draft_prs).toBeNull();
+
+    const boost = normalizeFreeTierStatus(WORKSPACE_ID, {
+      workspace: { id: WORKSPACE_ID, slug: "acme", name: "Acme QA" },
+      usage: {
+        usage_status: "AUTHORITATIVE",
+        plan_name: "Boost",
+        included_runs: 3000,
+        runs_consumed: 100,
+        runs_reserved: 0,
+        runs_remaining: 2900,
+      },
+    });
+    expect(boost.plan_name).toBe("Boost");
+    expect(boost.saved_tests_limit).toBeNull();
+    expect(boost.max_concurrent_runs).toBe(15);
+    expect(boost.max_fix_draft_prs).toBeNull();
+
+    const enterprise = normalizeFreeTierStatus(WORKSPACE_ID, {
+      workspace: { id: WORKSPACE_ID, slug: "acme", name: "Acme QA" },
+      usage: {
+        usage_status: "AUTHORITATIVE",
+        plan_name: "Enterprise (custom)",
+        included_runs: 10_000,
+        runs_consumed: 200,
+        runs_reserved: 0,
+        runs_remaining: 9_800,
+      },
+    });
+    expect(enterprise.plan_name).toBe("Enterprise (custom)");
+    expect(enterprise.saved_tests_limit).toBeNull();
+    expect(enterprise.max_concurrent_runs).toBeNull();
+    expect(enterprise.max_fix_draft_prs).toBeNull();
+  });
+
+  it("normalizes platform PRVerification payloads with unstarted run_id: null and regression_runs", () => {
+    const running = normalizePrVerification(
+      {
+        verification: {
+          id: PR_VERIFICATION_ID,
+          project_id: PROJECT_ID,
+          repository_full_name: "QA-army/demo",
+          pr_number: 231,
+          head_sha: "deadbeef1234",
+          status: "RUNNING",
+          runs: [
+            { test_id: TEST_ID, name: "Dynamic checkout flow", run_id: null, status: null },
+          ],
+          regression_runs: [
+            { test_id: `tst_${"9".repeat(32)}`, name: "Sign in", run_id: RUN_ID, status: "PASSED" },
+          ],
+        },
+      },
+      PR_VERIFICATION_ID,
+    );
+
+    expect(running.repository).toBe("QA-army/demo");
+    expect(running.regression_status).toBe("PASSED");
+    expect(running.dynamic_status).toBe("RUNNING");
+    expect(running.verdict).toBe("RUNNING");
+    expect(running.total_runs).toBe(2);
+    expect(running.runs).toEqual([
+      { run_id: RUN_ID, test_id: `tst_${"9".repeat(32)}`, test_name: "Sign in", suite: "regression", status: "PASSED" },
+      { run_id: null, test_id: TEST_ID, test_name: "Dynamic checkout flow", suite: "dynamic", status: "PENDING" },
+    ]);
+
+    const failedDynamic = normalizePrVerification(
+      {
+        verification: {
+          id: PR_VERIFICATION_ID,
+          project_id: PROJECT_ID,
+          repository_full_name: "QA-army/demo",
+          pr_number: 232,
+          head_sha: "cafe1234",
+          status: "FAILED",
+          runs: [{ test_id: TEST_ID, name: "Dynamic pricing check", run_id: `run_${"8".repeat(32)}`, status: "FAILED" }],
+          regression_runs: [{ test_id: `tst_${"9".repeat(32)}`, name: "Sign in", run_id: RUN_ID, status: "PASSED" }],
+        },
+      },
+      PR_VERIFICATION_ID,
+    );
+    expect(failedDynamic.regression_status).toBe("PASSED");
+    expect(failedDynamic.dynamic_status).toBe("FAILED");
+    expect(failedDynamic.verdict).toBe("FAILED");
+
+    expect(() =>
+      normalizePrVerification(
+        {
+          verification: {
+            id: PR_VERIFICATION_ID,
+            project_id: PROJECT_ID,
+            status: "RUNNING",
+            runs: [{ run_id: null, name: "Missing test id", status: null }],
+          },
+        },
+        PR_VERIFICATION_ID,
+      ),
+    ).toThrow("QA.army returned an invalid PR verification");
+  });
 });
 
 type TestRunEvent = {

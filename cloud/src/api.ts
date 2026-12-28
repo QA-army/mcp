@@ -5,6 +5,7 @@ import {
   prVerificationOutputSchema,
   runIdSchema,
   runReceiptSchema,
+  testIdSchema,
 } from "./schemas.js";
 import {
   projectStepOutcomes,
@@ -524,6 +525,49 @@ export function sanitizeEvidenceCatalog(
   return { run_id: runId, evidence };
 }
 
+function canonicalPlanCaps(planName: string | null): {
+  readonly savedTestsLimit: number | null;
+  readonly maxConcurrentRuns: number | null;
+  readonly maxFixDraftPrs: number | null;
+} {
+  switch (planName?.trim().toLowerCase()) {
+    case "free":
+      return {
+        savedTestsLimit: CANONICAL_FREE_TIER.savedTestsLimit,
+        maxConcurrentRuns: CANONICAL_FREE_TIER.maxConcurrentRuns,
+        maxFixDraftPrs: CANONICAL_FREE_TIER.maxFixDraftPrs,
+      };
+    case "hobby":
+    case "starter":
+      return { savedTestsLimit: null, maxConcurrentRuns: 2, maxFixDraftPrs: null };
+    case "startup":
+    case "pro":
+      return { savedTestsLimit: null, maxConcurrentRuns: 5, maxFixDraftPrs: null };
+    case "boost":
+    case "dedicated":
+      return { savedTestsLimit: null, maxConcurrentRuns: 15, maxFixDraftPrs: null };
+    default:
+      return { savedTestsLimit: null, maxConcurrentRuns: null, maxFixDraftPrs: null };
+  }
+}
+
+function readOptionalIntCap(
+  usage: Readonly<Record<string, unknown>> | undefined,
+  key: string,
+  fallback: number | null,
+  minValue: 0 | 1,
+): number | null {
+  if (usage && Object.prototype.hasOwnProperty.call(usage, key)) {
+    const raw = usage[key];
+    if (raw === null) return null;
+    if (typeof raw === "number" && Number.isInteger(raw) && raw >= minValue) {
+      return raw;
+    }
+    return null;
+  }
+  return fallback;
+}
+
 export function normalizeFreeTierStatus(
   workspaceId: string,
   dashboard: Readonly<Record<string, unknown>>,
@@ -540,9 +584,9 @@ export function normalizeFreeTierStatus(
   const slug = typeof workspace.slug === "string" && workspace.slug.length > 0 ? workspace.slug : workspaceId;
   const name = typeof workspace.name === "string" && workspace.name.length > 0 ? workspace.name : "Workspace";
   const planName =
-    usage && typeof usage.plan_name === "string" && usage.plan_name.length > 0
-      ? usage.plan_name
-      : CANONICAL_FREE_TIER.planName;
+    usage && typeof usage.plan_name === "string" && usage.plan_name.trim().length > 0
+      ? usage.plan_name.trim()
+      : null;
 
   const rawUsageStatus =
     usage && typeof usage.usage_status === "string" && usage.usage_status.length > 0
@@ -551,20 +595,33 @@ export function normalizeFreeTierStatus(
         ? usage.status
         : undefined;
 
-  const includedRuns = usage ? readNonNegInt(usage.included_runs) ?? null : null;
-  const runsConsumed = usage ? readNonNegInt(usage.runs_consumed) ?? null : null;
-  const runsReserved = usage ? readNonNegInt(usage.runs_reserved) ?? null : null;
-  const runsRemaining = usage
+  const rawIncludedRuns = usage ? readNonNegInt(usage.included_runs) ?? null : null;
+  const rawRunsConsumed = usage ? readNonNegInt(usage.runs_consumed) ?? null : null;
+  const rawRunsReserved = usage ? readNonNegInt(usage.runs_reserved) ?? null : null;
+  const rawRunsRemaining = usage
     ? readNonNegInt(usage.runs_remaining) ??
-      (includedRuns !== null && runsConsumed !== null && runsReserved !== null
-        ? Math.max(0, includedRuns - runsConsumed - runsReserved)
+      (rawIncludedRuns !== null && rawRunsConsumed !== null && rawRunsReserved !== null
+        ? Math.max(0, rawIncludedRuns - rawRunsConsumed - rawRunsReserved)
         : null)
     : null;
-  const hasAuthoritativeAllowance = includedRuns !== null && runsRemaining !== null;
-  const usageStatus = rawUsageStatus && hasAuthoritativeAllowance ? rawUsageStatus : "UNAVAILABLE";
+  const hasAuthoritativeAllowance =
+    rawUsageStatus === "AUTHORITATIVE" && rawIncludedRuns !== null && rawRunsRemaining !== null;
+  const usageStatus = hasAuthoritativeAllowance ? "AUTHORITATIVE" : "UNAVAILABLE";
 
-  const savedTestsLimit = (usage ? readNonNegInt(usage.saved_tests_limit) : undefined) ?? CANONICAL_FREE_TIER.savedTestsLimit;
+  const includedRuns = hasAuthoritativeAllowance ? rawIncludedRuns : null;
+  const runsConsumed = hasAuthoritativeAllowance ? rawRunsConsumed : null;
+  const runsReserved = hasAuthoritativeAllowance ? rawRunsReserved : null;
+  const runsRemaining = hasAuthoritativeAllowance ? rawRunsRemaining : null;
+
+  const planCaps =
+    usageStatus === "AUTHORITATIVE"
+      ? canonicalPlanCaps(planName)
+      : { savedTestsLimit: null, maxConcurrentRuns: null, maxFixDraftPrs: null };
+
+  const savedTestsLimit = readOptionalIntCap(usage, "saved_tests_limit", planCaps.savedTestsLimit, 1);
   const savedTestsUsed = usage ? readNonNegInt(usage.saved_tests_used) ?? null : null;
+  const maxConcurrentRuns = readOptionalIntCap(usage, "max_concurrent_runs", planCaps.maxConcurrentRuns, 1);
+  const maxFixDraftPrs = readOptionalIntCap(usage, "max_fix_draft_prs", planCaps.maxFixDraftPrs, 0);
   const resetsAt = usage && typeof usage.resets_at === "string" ? usage.resets_at : null;
 
   return freeTierStatusOutputSchema.parse({
@@ -580,13 +637,91 @@ export function normalizeFreeTierStatus(
     runs_consumed: runsConsumed,
     runs_reserved: runsReserved,
     runs_remaining: runsRemaining,
-    max_concurrent_runs: (usage ? readNonNegInt(usage.max_concurrent_runs) : undefined) ?? CANONICAL_FREE_TIER.maxConcurrentRuns,
-    max_fix_draft_prs: (usage ? readNonNegInt(usage.max_fix_draft_prs) : undefined) ?? CANONICAL_FREE_TIER.maxFixDraftPrs,
+    max_concurrent_runs: maxConcurrentRuns,
+    max_fix_draft_prs: maxFixDraftPrs,
     resets_at: resetsAt,
   });
 }
 
 const MAX_PR_VERIFICATION_RUNS = 50;
+
+function normalizePrRunEntry(
+  entry: Readonly<Record<string, unknown>>,
+  defaultSuite: "regression" | "dynamic" | undefined,
+): PrVerification["runs"][number] {
+  let normalizedRunId: string | null;
+  if (entry.run_id === null) {
+    const testParsed = testIdSchema.safeParse(entry.test_id);
+    if (!testParsed.success) {
+      throw new Error("QA.army returned an invalid PR verification");
+    }
+    normalizedRunId = null;
+  } else {
+    const runIdCandidate = typeof entry.run_id === "string" ? entry.run_id : entry.id;
+    const runIdParsed = runIdSchema.safeParse(runIdCandidate);
+    if (!runIdParsed.success) {
+      throw new Error("QA.army returned an invalid PR verification");
+    }
+    normalizedRunId = runIdParsed.data;
+  }
+
+  const rawTestName =
+    typeof entry.test_name === "string"
+      ? entry.test_name
+      : typeof entry.name === "string"
+        ? entry.name
+        : undefined;
+  const suite =
+    entry.suite === "regression" || entry.suite === "dynamic" ? entry.suite : defaultSuite;
+  const safeRunUrl =
+    typeof entry.run_url === "string" && entry.run_url.startsWith(`${APP_ORIGIN}/`) ? entry.run_url : undefined;
+  const status =
+    typeof entry.status === "string" && entry.status.length > 0
+      ? entry.status
+      : normalizedRunId === null
+        ? "PENDING"
+        : "UNKNOWN";
+
+  return {
+    run_id: normalizedRunId,
+    ...(typeof entry.test_id === "string" ? { test_id: entry.test_id } : {}),
+    ...(rawTestName !== undefined ? { test_name: sanitizeSafeText(rawTestName, 120) } : {}),
+    ...(suite ? { suite } : {}),
+    status,
+    ...(safeRunUrl ? { run_url: safeRunUrl } : {}),
+    ...(typeof entry.outcome_summary === "string"
+      ? { outcome_summary: sanitizeSafeText(entry.outcome_summary, 400) }
+      : entry.outcome_summary === null
+        ? { outcome_summary: null }
+        : {}),
+  };
+}
+
+function summarizeRegressionStatus(regressionRuns: readonly PrVerification["runs"][number][]): string | null {
+  if (regressionRuns.length === 0) return null;
+  const statuses = regressionRuns.map((run) => run.status.toUpperCase());
+  if (statuses.some((s) => s === "FAILED")) return "FAILED";
+  if (statuses.some((s) => s === "ERROR")) return "ERROR";
+  if (statuses.some((s) => s === "CANCELLED")) return "CANCELLED";
+  if (statuses.some((s) => s === "RUNNING" || s === "PROVISIONING" || s === "QUEUED")) return "RUNNING";
+  if (statuses.some((s) => s === "READY" || s === "PENDING")) return "PENDING";
+  if (statuses.every((s) => s === "PASSED")) return "PASSED";
+  return "UNKNOWN";
+}
+
+function deriveOverallVerdict(
+  status: string,
+  regressionStatus: string | null,
+): string | null {
+  const dyn = status.toUpperCase();
+  const reg = regressionStatus?.toUpperCase() ?? null;
+  if (dyn === "FAILED" || reg === "FAILED") return "FAILED";
+  if (dyn === "ERROR" || dyn === "POLICY_BLOCKED" || reg === "ERROR") return "ERROR";
+  if (dyn === "CANCELLED" || reg === "CANCELLED") return "CANCELLED";
+  if (dyn === "PASSED" && (reg === null || reg === "PASSED")) return "PASSED";
+  if (dyn === "PASSED" && (reg === "RUNNING" || reg === "PENDING")) return reg;
+  return status || null;
+}
 
 export function normalizePrVerification(
   payload: Readonly<Record<string, unknown>>,
@@ -603,36 +738,48 @@ export function normalizePrVerification(
     throw new Error("QA.army returned an invalid PR verification");
   }
   const projectId = projectParsed.data;
-  const rawRuns = Array.isArray(recordObj.runs) ? recordObj.runs : [];
-  const runs = rawRuns
+
+  const hasRegressionArray = Array.isArray(recordObj.regression_runs);
+  const rawRegressionRuns = hasRegressionArray ? (recordObj.regression_runs as unknown[]) : [];
+  const rawDynamicRuns = Array.isArray(recordObj.runs) ? recordObj.runs : [];
+
+  const regressionRuns = rawRegressionRuns
     .filter((entry): entry is Record<string, unknown> => !!entry && typeof entry === "object" && !Array.isArray(entry))
-    .map((entry) => {
-      const runIdCandidate = typeof entry.run_id === "string" ? entry.run_id : entry.id;
-      const runIdParsed = runIdSchema.safeParse(runIdCandidate);
-      if (!runIdParsed.success) {
-        throw new Error("QA.army returned an invalid PR verification");
-      }
-      const safeRunUrl =
-        typeof entry.run_url === "string" && entry.run_url.startsWith(`${APP_ORIGIN}/`) ? entry.run_url : undefined;
-      return {
-        run_id: runIdParsed.data,
-        ...(typeof entry.test_id === "string" ? { test_id: entry.test_id } : {}),
-        ...(typeof entry.test_name === "string" ? { test_name: sanitizeSafeText(entry.test_name, 120) } : {}),
-        ...(entry.suite === "regression" || entry.suite === "dynamic" ? { suite: entry.suite } : {}),
-        status: typeof entry.status === "string" ? entry.status : "UNKNOWN",
-        ...(safeRunUrl ? { run_url: safeRunUrl } : {}),
-        ...(typeof entry.outcome_summary === "string"
-          ? { outcome_summary: sanitizeSafeText(entry.outcome_summary, 400) }
-          : entry.outcome_summary === null
-            ? { outcome_summary: null }
-            : {}),
-      };
-    });
+    .map((entry) => normalizePrRunEntry(entry, "regression"));
+  const dynamicRuns = rawDynamicRuns
+    .filter((entry): entry is Record<string, unknown> => !!entry && typeof entry === "object" && !Array.isArray(entry))
+    .map((entry) => normalizePrRunEntry(entry, hasRegressionArray ? "dynamic" : undefined));
+
+  const runs = [...regressionRuns, ...dynamicRuns];
 
   const appUrl =
     typeof recordObj.app_url === "string" && recordObj.app_url.startsWith(`${APP_ORIGIN}/`)
       ? recordObj.app_url
       : `${APP_ORIGIN}/dashboard`;
+
+  const status = typeof recordObj.status === "string" ? recordObj.status : "UNKNOWN";
+  const repository =
+    typeof recordObj.repository === "string" && recordObj.repository.length > 0
+      ? recordObj.repository
+      : typeof recordObj.repository_full_name === "string" && recordObj.repository_full_name.length > 0
+        ? recordObj.repository_full_name
+        : null;
+  const regressionStatus =
+    typeof recordObj.regression_status === "string"
+      ? recordObj.regression_status
+      : summarizeRegressionStatus(regressionRuns);
+  const dynamicStatus =
+    typeof recordObj.dynamic_status === "string"
+      ? recordObj.dynamic_status
+      : typeof recordObj.status === "string" && recordObj.status !== "COMPLETED"
+        ? recordObj.status
+        : null;
+  const verdict =
+    typeof recordObj.verdict === "string"
+      ? recordObj.verdict
+      : typeof recordObj.status === "string" && recordObj.status !== "COMPLETED"
+        ? deriveOverallVerdict(status, regressionStatus)
+        : null;
 
   const totalRuns = runs.length;
   const boundedRuns = runs.slice(0, MAX_PR_VERIFICATION_RUNS);
@@ -640,13 +787,13 @@ export function normalizePrVerification(
   return prVerificationOutputSchema.parse({
     id,
     project_id: projectId,
-    status: typeof recordObj.status === "string" ? recordObj.status : "UNKNOWN",
-    verdict: typeof recordObj.verdict === "string" ? recordObj.verdict : null,
+    status,
+    verdict,
     pr_number: typeof recordObj.pr_number === "number" && Number.isInteger(recordObj.pr_number) ? recordObj.pr_number : null,
     head_sha: typeof recordObj.head_sha === "string" ? recordObj.head_sha : null,
-    repository: typeof recordObj.repository === "string" ? recordObj.repository : null,
-    regression_status: typeof recordObj.regression_status === "string" ? recordObj.regression_status : null,
-    dynamic_status: typeof recordObj.dynamic_status === "string" ? recordObj.dynamic_status : null,
+    repository,
+    regression_status: regressionStatus,
+    dynamic_status: dynamicStatus,
     runs: boundedRuns,
     total_runs: totalRuns,
     truncated: totalRuns > MAX_PR_VERIFICATION_RUNS,

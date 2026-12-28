@@ -329,7 +329,35 @@ describe("QA.army MCP Run parity", () => {
     expect(connectCard.isError).not.toBe(true);
     expect(connectCard.structuredContent).toMatchObject({
       card_type: "integrations_connect",
-      metadata: { recording_paused_on_human_connect: true, kms_encrypted_vault: true },
+      actions: [
+        {
+          label: "Open Integrations",
+          url: `https://app.qa.army/dashboard/acme/projects/${project}/integrations?tab=handoff`,
+          kind: "primary",
+        },
+      ],
+      metadata: {
+        project_id: project,
+        provider: "hyperbrowser",
+        integrations_handoff_url: `https://app.qa.army/dashboard/acme/projects/${project}/integrations?tab=handoff`,
+        capture_handoff_controls: {
+          active_run_pause_supported: true,
+          direct_vault_without_browser: true,
+          automatic_pause_on_page_open: false,
+        },
+        kms_encrypted_vault: true,
+      },
+    });
+    expect(connectCard.structuredContent).not.toHaveProperty("metadata.recording_paused_on_human_connect");
+    expect(JSON.stringify(connectCard.structuredContent).toLowerCase()).not.toContain("pauses automatically");
+
+    const connectCardNoSlug = await client.callTool({
+      name: "integrations.connect_card",
+      arguments: { project_id: project },
+    });
+    expect(connectCardNoSlug.isError).not.toBe(true);
+    expect(connectCardNoSlug.structuredContent).toMatchObject({
+      actions: [{ label: "Open Integrations", url: "https://app.qa.army/dashboard", kind: "primary" }],
     });
 
     const { resources } = await client.listResources();
@@ -349,6 +377,184 @@ describe("QA.army MCP Run parity", () => {
     expect(html).not.toContain("100 Runs total");
     expect(html).not.toContain("does not renew");
     expect(html).not.toContain("Web and Mobile");
+
+    const connectHtmlCard = await client.readResource({ uri: "ui://qa-army/cards/integrations-connect" });
+    const connectHtml = (connectHtmlCard.contents[0] as { text: string }).text;
+    expect(connectHtml).toContain("border-radius: 0");
+    expect(connectHtml).toContain("KMS-encrypted vault");
+    expect(connectHtml.toLowerCase()).not.toContain("pause automatically");
+  });
+
+  it("keeps billing.free_tier_check unavailable when usage_status is not AUTHORITATIVE and preserves paid plan usage", async () => {
+    const workspace = `wsp_${"2".repeat(32)}`;
+    let mode: "unavailable" | "non_numeric" | "startup" = "unavailable";
+    const request = vi.fn<typeof fetch>(async () => {
+      if (mode === "unavailable") {
+        return new Response(JSON.stringify({
+          workspace: { id: workspace, slug: "acme", name: "Acme", role: "owner" },
+          usage: { usage_status: "UNAVAILABLE", plan_name: null, runs_consumed: null, runs_reserved: null, runs_remaining: null, resets_at: null },
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (mode === "non_numeric") {
+        return new Response(JSON.stringify({
+          workspace: { id: workspace, slug: "acme", name: "Acme", role: "owner" },
+          usage: { usage_status: "AUTHORITATIVE", plan_name: "Free", runs_remaining: "not-a-number" },
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({
+        workspace: { id: workspace, slug: "acme", name: "Acme", role: "owner" },
+        usage: { usage_status: "AUTHORITATIVE", plan_name: "Startup", included_runs: 750, runs_consumed: 50, runs_reserved: 0, runs_remaining: 700, resets_at: "2027-01-01T00:00:00.000Z" },
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    });
+    const server = createVenkatMcpServer({ baseUrl: "https://api.qa.army", accessToken: "token", request });
+    const client = new Client({ name: "free-tier-card-test", version: "1.0.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport); await client.connect(clientTransport);
+    open.push(client, server);
+
+    const unavail = await client.callTool({ name: "billing.free_tier_check", arguments: { workspace_id: workspace } });
+    expect(unavail.isError).not.toBe(true);
+    expect(unavail.structuredContent).toMatchObject({
+      card_type: "free_tier_status",
+      summary: expect.stringContaining("Balance unavailable"),
+      metadata: {
+        plan_name: null,
+        usage_status: "UNAVAILABLE",
+        runs_remaining: null,
+      },
+    });
+    expect(String((unavail.structuredContent as { summary: string }).summary)).not.toContain("100 of 100");
+
+    mode = "non_numeric";
+    const nonNum = await client.callTool({ name: "billing.free_tier_check", arguments: { workspace_id: workspace } });
+    expect(nonNum.isError).not.toBe(true);
+    expect(nonNum.structuredContent).toMatchObject({
+      summary: expect.stringContaining("Balance unavailable"),
+      metadata: {
+        usage_status: "UNAVAILABLE",
+        runs_remaining: null,
+      },
+    });
+
+    mode = "startup";
+    const startup = await client.callTool({ name: "billing.free_tier_check", arguments: { workspace_id: workspace } });
+    expect(startup.isError).not.toBe(true);
+    expect(startup.structuredContent).toMatchObject({
+      title: "Startup Tier Allowance",
+      summary: expect.stringContaining("700 of 750 Cloud Runs/mo remaining on Startup"),
+      metadata: {
+        plan_name: "Startup",
+        usage_status: "AUTHORITATIVE",
+        runs_remaining: 700,
+      },
+    });
+    expect(String((startup.structuredContent as { summary: string }).summary)).not.toContain("10 saved Tests");
+  });
+
+  it("calls GET /v1/projects/{id}/pr-approval-links for prs.approval_links covering happy path, truncation, 403, and 404", async () => {
+    const project = `prj_${"7".repeat(32)}`;
+    const notice =
+      "QA-observed PR verifications only (server-owned state). Does not represent GitHub branch protection approval or merge readiness.";
+    let scenario: "happy" | "truncated" | "forbidden" | "not_found" = "happy";
+    const request = vi.fn<typeof fetch>(async () => {
+      if (scenario === "happy") {
+        const verificationId = `prv_${"1".repeat(32)}`;
+        return new Response(JSON.stringify({
+          project_id: project,
+          links: [{
+            pr_number: 42,
+            repository_full_name: "QA-army/demo",
+            head_sha: "a".repeat(40),
+            review_url: "https://github.com/QA-army/demo/pull/42",
+            qa_state: "PASSED",
+            verification_id: verificationId,
+            verification_url: `https://app.qa.army/projects/${project}/pr-verifications/${verificationId}`,
+            freshness_at: "2026-12-28T00:00:00.000Z",
+            evidence_reasons: ["qa_status:PASSED", "report_status:REPORTED", "pr_state:open", "runs:dynamic=1,regression=1"],
+          }],
+          truncated: false,
+          notice,
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (scenario === "truncated") {
+        return new Response(JSON.stringify({
+          project_id: project,
+          links: Array.from({ length: 10 }, (_, idx) => {
+            const verificationId = `prv_${String(idx + 1).padStart(32, "0")}`;
+            return {
+              pr_number: idx + 1,
+              repository_full_name: "QA-army/demo",
+              head_sha: `${idx}`.repeat(40),
+              review_url: `https://github.com/QA-army/demo/pull/${idx + 1}`,
+              qa_state: "RUNNING",
+              verification_id: verificationId,
+              verification_url: `https://app.qa.army/projects/${project}/pr-verifications/${verificationId}`,
+              freshness_at: "2026-12-28T00:00:00.000Z",
+              evidence_reasons: ["qa_status:RUNNING", "report_status:PENDING", "pr_state:open", "runs:dynamic=1,regression=0"],
+            };
+          }),
+          truncated: true,
+          notice,
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (scenario === "forbidden") {
+        return new Response(JSON.stringify({
+          code: "agent_capability_denied",
+          message: "Profile API keys and setup credentials cannot read PR approval links.",
+        }), { status: 403, headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ code: "not_found", message: "Project not found" }), {
+        status: 404,
+        headers: { "content-type": "application/json" },
+      });
+    });
+    const server = createVenkatMcpServer({ baseUrl: "https://api.qa.army", accessToken: "secret-approval-tok", request });
+    const client = new Client({ name: "pr-approval-links-test", version: "1.0.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport); await client.connect(clientTransport);
+    open.push(client, server);
+
+    const bad = await client.callTool({ name: "prs.approval_links", arguments: { project_id: "bad_id" } });
+    expect(bad.isError).toBe(true);
+    expect(request).not.toHaveBeenCalled();
+
+    const happy = await client.callTool({ name: "prs.approval_links", arguments: { project_id: project } });
+    expect(happy.isError).not.toBe(true);
+    expect(String(request.mock.calls[0]?.[0])).toBe(`https://api.qa.army/v1/projects/${project}/pr-approval-links`);
+    expect(request.mock.calls[0]?.[1]?.method).toBe("GET");
+    expect(happy.structuredContent).toEqual({
+      project_id: project,
+      links: [{
+        pr_number: 42,
+        repository_full_name: "QA-army/demo",
+        head_sha: "a".repeat(40),
+        review_url: "https://github.com/QA-army/demo/pull/42",
+        qa_state: "PASSED",
+        verification_id: `prv_${"1".repeat(32)}`,
+        verification_url: `https://app.qa.army/projects/${project}/pr-verifications/prv_${"1".repeat(32)}`,
+        freshness_at: "2026-12-28T00:00:00.000Z",
+        evidence_reasons: ["qa_status:PASSED", "report_status:REPORTED", "pr_state:open", "runs:dynamic=1,regression=1"],
+      }],
+      truncated: false,
+      notice,
+    });
+
+    scenario = "truncated";
+    const truncated = await client.callTool({ name: "prs.approval_links", arguments: { project_id: project } });
+    expect(truncated.isError).not.toBe(true);
+    expect(truncated.structuredContent).toMatchObject({ project_id: project, truncated: true, notice });
+    expect((truncated.structuredContent as { links: unknown[] }).links).toHaveLength(10);
+
+    scenario = "forbidden";
+    const forbidden = await client.callTool({ name: "prs.approval_links", arguments: { project_id: project } });
+    expect(forbidden.isError).toBe(true);
+    expect((forbidden.content[0] as { text: string }).text).toContain("403, agent_capability_denied");
+    expect(JSON.stringify(forbidden)).not.toContain("secret-approval-tok");
+
+    scenario = "not_found";
+    const notFound = await client.callTool({ name: "prs.approval_links", arguments: { project_id: project } });
+    expect(notFound.isError).toBe(true);
+    expect((notFound.content[0] as { text: string }).text).toContain("404");
   });
 
   it("dispatches signals.send and signals.list against /v1/projects/{id}/signals", async () => {
