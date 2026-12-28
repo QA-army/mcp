@@ -7,7 +7,7 @@ import {
   resolveCanonicalApiBaseUrl,
   sanitizeEvidenceCatalog,
 } from "../src/api.js";
-import { projectStepOutcomes, RUN_EVENTS_V2_MEDIA_TYPE } from "../src/run-steps.js";
+import { projectStepOutcomes, RUN_EVENTS_V2_MEDIA_TYPE, STEP_OUTCOME_EVENT_KINDS } from "../src/run-steps.js";
 
 const WORKSPACE_ID = `wsp_${"1".repeat(32)}`;
 const PROJECT_ID = `prj_${"2".repeat(32)}`;
@@ -799,5 +799,218 @@ describe("QaArmyApiClient.getRun parallel event paging", () => {
     const receipt = await client.getRun("token", RUN_ID);
     expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(receipt.steps).toEqual(projectStepOutcomes(run, events, true));
+  });
+});
+
+/**
+ * A ledger with a retry: attempt 1 errors on its first step, attempt 2 decides the verdict. Steps end
+ * PASSED, FAILED with an assertion reason, or ERROR; everything else is action, browser or evidence noise.
+ */
+function buildRetriedLedger(total: number, numSteps: number): TestRunEvent[] {
+  const events: TestRunEvent[] = [];
+  const add = (attempt: number | null, kind: string, type: string, extra: Partial<TestRunEvent> = {}) => {
+    const sequence = events.length + 1;
+    events.push({
+      schema_version: "run-event.v2",
+      event_id: `evt_${sequence}`,
+      sequence,
+      run_id: RUN_ID,
+      attempt: attempt as number,
+      kind,
+      type,
+      correlation: {},
+      safe_payload: {},
+      ...extra,
+    });
+  };
+  const stepRef = (index: number) => ({ correlation: { step_id: `stp_${String(index).padStart(32, "0")}` } });
+  add(null, "run.state", "RUN_STARTED");
+  add(1, "attempt.state", "STARTED");
+  add(1, "step.state", "STARTED", stepRef(0));
+  add(1, "step.state", "COMPLETED", { ...stepRef(0), outcome: "ERROR", safe_payload: { summary: "Browser lost" } });
+  add(1, "attempt.state", "COMPLETED", { outcome: "ERROR" });
+  add(2, "attempt.state", "STARTED");
+  const noisePerStep = Math.floor((total - 10 - numSteps * 3) / numSteps);
+  for (let index = 0; index < numSteps; index += 1) {
+    const outcome = index % 7 === 3 ? "FAILED" : index % 11 === 5 ? "ERROR" : "PASSED";
+    add(2, "step.state", "STARTED", stepRef(index));
+    for (let noise = 0; noise < noisePerStep; noise += 1) {
+      add(2, ["action", "browser.state", "evidence.ready"][noise % 3]!, "NOISE", stepRef(index));
+    }
+    add(2, "assertion", "TEXT", {
+      ...stepRef(index),
+      outcome,
+      safe_payload: { actual_summary: `Observed ${index}`, reason_code: "ASSERTION_MISMATCH" },
+    });
+    add(2, "step.state", "COMPLETED", {
+      ...stepRef(index),
+      outcome,
+      safe_payload: { duration_ms: 100 + index, summary: `Step ${index} finished` },
+    });
+  }
+  while (events.length < total - 3) add(2, "browser.state", "SNAPSHOT");
+  add(2, "attempt.state", "COMPLETED", { outcome: "FAILED" });
+  add(2, "result.final", "FINALIZED", { outcome: "FAILED", safe_payload: { effective_attempt: 2 } });
+  add(null, "run.state", "STATE_CHANGED");
+  return events;
+}
+
+type KindsSupport = "filters" | "rejects" | "ignores";
+
+/** An events endpoint that honors `kinds`, answers it with 400, or ignores it like any unknown parameter. */
+function eventsApi(run: Record<string, unknown>, events: readonly TestRunEvent[], support: KindsSupport) {
+  const eventUrls: URL[] = [];
+  let runReads = 0;
+  const fetchMock = vi.fn<typeof fetch>(async (input) => {
+    const url = new URL(String(input));
+    if (!url.pathname.endsWith("/events")) {
+      runReads += 1;
+      return Response.json({ run });
+    }
+    eventUrls.push(url);
+    const requested = url.searchParams.get("kinds")?.split(",");
+    if (requested && support === "rejects") {
+      return Response.json({ code: "validation_error", title: "Unknown query parameter" }, { status: 400 });
+    }
+    const kinds = support === "filters" ? requested : undefined;
+    const after = Number(url.searchParams.get("after"));
+    const limit = Number(url.searchParams.get("limit"));
+    const matching = events.filter((event) => event.sequence > after && (!kinds || kinds.includes(event.kind)));
+    const page = matching.slice(0, limit);
+    const hasMore = matching.length > limit;
+    return Response.json({
+      schema_version: "run-event-page.v2",
+      run_id: RUN_ID,
+      run,
+      events: page,
+      next_after: page.at(-1)?.sequence ?? after,
+      high_watermark: events.at(-1)?.sequence ?? 0, // Whole-Run maximum, even when filtered.
+      has_more: hasMore,
+      terminal: !hasMore,
+    });
+  });
+  return {
+    client: new QaArmyApiClient("https://api.qa.army", fetchMock),
+    eventUrls,
+    runReads: () => runReads,
+  };
+}
+
+describe("QaArmyApiClient.getRun event kinds filter", () => {
+  const KINDS = "attempt.state,step.state,assertion,result.final";
+
+  it("asks for only the kinds the step projection reads and loses nothing on a 10,000-event Run", async () => {
+    const run = runWithSavedSteps(50, "FAILED");
+    const events = buildRetriedLedger(10_000, 50);
+    const api = eventsApi(run, events, "filters");
+
+    const receipt = await api.client.getRun("token", RUN_ID);
+
+    expect(api.eventUrls).toHaveLength(1);
+    expect(api.eventUrls[0]!.search).toBe(`?after=0&limit=500&kinds=${encodeURIComponent(KINDS)}`);
+    expect(receipt.steps).toEqual(projectStepOutcomes(run, events, true));
+    expect(new Set(receipt.steps?.map((step) => step.status))).toEqual(new Set(["PASSED", "FAILED", "ERROR"]));
+    expect(receipt.steps?.[3]?.summary).toBe("Observed 3 (ASSERTION_MISMATCH)");
+  });
+
+  it.each([true, false])("projects the same steps from filtered events at every point of a Run (saved steps: %s)", (saved) => {
+    const events = buildRetriedLedger(120, 6);
+    const run = saved ? runWithSavedSteps(6, "RUNNING") : { ...validRunObject() };
+    const ledger = saved
+      ? events
+      : events.map((event) =>
+          event.kind === "step.state"
+            ? { ...event, safe_payload: { ...event.safe_payload, step: { id: event.correlation.step_id, position: Number(String(event.correlation.step_id).slice(4)), title: "Recorded" } } }
+            : event,
+        );
+    for (let length = 0; length <= ledger.length; length += 1) {
+      const seen = ledger.slice(0, length);
+      const filtered = seen.filter((event) => STEP_OUTCOME_EVENT_KINDS.includes(event.kind));
+      for (const terminal of [false, true]) {
+        expect(projectStepOutcomes(run, filtered, terminal)).toEqual(projectStepOutcomes(run, seen, terminal));
+      }
+    }
+  });
+
+  it("pages filtered events one at a time on has_more and next_after, never from high_watermark", async () => {
+    const run = runWithSavedSteps(400, "FAILED");
+    const events = buildRetriedLedger(9_000, 400);
+    const api = eventsApi(run, events, "filters");
+
+    const receipt = await api.client.getRun("token", RUN_ID);
+
+    const matching = events.filter((event) => STEP_OUTCOME_EVENT_KINDS.includes(event.kind));
+    expect(matching.length).toBeGreaterThan(1_000);
+    expect(api.eventUrls.map((url) => Number(url.searchParams.get("after")))).toEqual([
+      0,
+      matching[499]!.sequence,
+      matching[999]!.sequence,
+    ]);
+    expect(api.eventUrls.every((url) => url.searchParams.get("kinds") === KINDS)).toBe(true);
+    expect(receipt.steps).toEqual(projectStepOutcomes(run, events, true));
+  });
+
+  it("returns every step of a Run with more than 10,000 events", async () => {
+    const run = runWithSavedSteps(50, "FAILED");
+    const events = buildRetriedLedger(12_000, 50);
+    const api = eventsApi(run, events, "filters");
+
+    const receipt = await api.client.getRun("token", RUN_ID);
+
+    expect(api.eventUrls).toHaveLength(1);
+    expect(api.runReads()).toBe(0);
+    expect(receipt.steps?.some((step) => step.status === "UNKNOWN")).toBe(false);
+    expect(receipt.steps).toEqual(projectStepOutcomes(run, events, true));
+  });
+
+  it("still caps a filtered read at 20 pages and falls back to the Run without steps", async () => {
+    const run = runWithSavedSteps(10, "PASSED");
+    const events = buildStepEvents(Array.from({ length: 10_001 }, (_, i) => i + 1), 10)
+      .map((event) => ({ ...event, kind: "assertion" }));
+    const api = eventsApi(run, events, "filters");
+
+    const receipt = await api.client.getRun("token", RUN_ID);
+
+    expect(api.eventUrls).toHaveLength(20);
+    expect(api.runReads()).toBe(1);
+    expect(receipt.steps?.every((step) => step.status === "UNKNOWN")).toBe(true);
+  });
+
+  it.each([
+    ["rejects", 21],
+    ["ignores", 20],
+  ] as const)("reads the same Run from an older API that %s kinds", async (support, expectedCalls) => {
+    const run = runWithSavedSteps(50, "FAILED");
+    const events = buildRetriedLedger(10_000, 50);
+    const api = eventsApi(run, events, support);
+
+    const receipt = await api.client.getRun("token", RUN_ID);
+
+    expect(api.eventUrls).toHaveLength(expectedCalls);
+    expect(api.eventUrls.slice(1).some((url) => url.searchParams.has("kinds"))).toBe(false);
+    expect(api.runReads()).toBe(0);
+    expect(receipt).toEqual(await eventsApi(run, events, "filters").client.getRun("token", RUN_ID));
+
+    // The rejection is not remembered: the next read tries the filter again.
+    await api.client.getRun("token", RUN_ID);
+    expect(api.eventUrls[expectedCalls]!.searchParams.get("kinds")).toBe(KINDS);
+  });
+
+  it.each([401, 403, 404, 429, 500, 503])("does not retry without kinds on HTTP %i", async (status) => {
+    const run = runWithSavedSteps(3, "PASSED");
+    const paths: string[] = [];
+    const respond = (runStatus: number) =>
+      new QaArmyApiClient("https://api.qa.army", async (input) => {
+        const url = new URL(String(input));
+        paths.push(url.pathname);
+        const code = url.pathname.endsWith("/events") ? status : runStatus;
+        return code === 200 ? Response.json({ run }) : Response.json({ code: "refused" }, { status: code });
+      });
+
+    const receipt = await respond(200).getRun("token", RUN_ID);
+    expect(paths).toEqual([`/v1/runs/${RUN_ID}/events`, `/v1/runs/${RUN_ID}`]);
+    expect(receipt.steps?.every((step) => step.status === "UNKNOWN")).toBe(true);
+
+    await expect(respond(status).getRun("token", RUN_ID)).rejects.toMatchObject({ status });
   });
 });

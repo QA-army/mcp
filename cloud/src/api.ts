@@ -6,7 +6,12 @@ import {
   runIdSchema,
   runReceiptSchema,
 } from "./schemas.js";
-import { projectStepOutcomes, RUN_EVENTS_V2_MEDIA_TYPE, type StepOutcome } from "./run-steps.js";
+import {
+  projectStepOutcomes,
+  RUN_EVENTS_V2_MEDIA_TYPE,
+  STEP_OUTCOME_EVENT_KINDS,
+  type StepOutcome,
+} from "./run-steps.js";
 import { sanitizeSafeText } from "./safe-text.js";
 import type * as z from "zod";
 
@@ -145,7 +150,7 @@ export class QaArmyApiClient {
    * and steps agree. If the ledger is unreadable, the verdict still loads and its steps stay UNKNOWN.
    */
   async getRun(accessToken: string, runId: string): Promise<RunReceipt> {
-    const ledger = await this.readRunEvents(accessToken, runId).catch(() => undefined);
+    const ledger = await this.readRunEvents(accessToken, runId, STEP_OUTCOME_EVENT_KINDS).catch(() => undefined);
     if (ledger) {
       return parseRunReceipt(ledger.run, projectStepOutcomes(ledger.run, ledger.events, ledger.terminal));
     }
@@ -158,12 +163,14 @@ export class QaArmyApiClient {
     accessToken: string,
     runId: string,
     after: number,
-    signal?: AbortSignal,
+    options: { readonly kinds?: readonly string[] | undefined; readonly signal?: AbortSignal } = {},
   ): Promise<RunEventPage> {
     const invalid = "QA.army returned an invalid Run event page";
+    const { kinds, signal } = options;
+    const kindsQuery = kinds ? `&kinds=${encodeURIComponent(kinds.join(","))}` : "";
     const body = await this.operation(
       accessToken,
-      `/v1/runs/${encodeURIComponent(runId)}/events?after=${after}&limit=${RUN_EVENTS_PAGE_LIMIT}`,
+      `/v1/runs/${encodeURIComponent(runId)}/events?after=${after}&limit=${RUN_EVENTS_PAGE_LIMIT}${kindsQuery}`,
       { accept: RUN_EVENTS_V2_MEDIA_TYPE, ...(signal ? { signal } : {}) },
     );
     const run = asRecord(body.run, invalid);
@@ -208,9 +215,25 @@ export class QaArmyApiClient {
     };
   }
 
-  private async readRunEvents(accessToken: string, runId: string): Promise<RunEventLedger> {
+  /**
+   * Read the ledger, asking the API for only `kinds` when given. An API without that filter either
+   * rejects it (400) or ignores it and returns every kind; both continue as an unfiltered read.
+   */
+  private async readRunEvents(
+    accessToken: string,
+    runId: string,
+    kinds?: readonly string[],
+  ): Promise<RunEventLedger> {
     const invalid = "QA.army returned an invalid Run event page";
-    const page1 = await this.fetchRunEventPage(accessToken, runId, 0);
+    let activeKinds = kinds;
+    const page1 = await this.fetchRunEventPage(accessToken, runId, 0, { kinds }).catch((error: unknown) => {
+      if (!kinds || !(error instanceof QaArmyApiError) || error.status !== 400) throw error;
+      activeKinds = undefined;
+      return this.fetchRunEventPage(accessToken, runId, 0);
+    });
+    if (activeKinds && page1.events.some((event) => !activeKinds?.includes(String(event.kind)))) {
+      activeKinds = undefined;
+    }
     if (!page1.hasMore) {
       return { run: page1.run, events: page1.events, terminal: page1.terminal };
     }
@@ -218,7 +241,9 @@ export class QaArmyApiClient {
     const pages: RunEventPage[] = [page1];
     let pagesFetched = 1;
 
+    // Offsets come from high_watermark, which counts every kind, so a filtered read pages on has_more.
     if (
+      !activeKinds &&
       page1.highWatermark !== undefined &&
       page1.highWatermark > page1.nextAfter &&
       page1.hasAllSequences
@@ -258,7 +283,9 @@ export class QaArmyApiClient {
               if (isRedundantOffset(offset)) continue;
               pagesFetched += 1;
               try {
-                const page = await this.fetchRunEventPage(accessToken, runId, offset, controller.signal);
+                const page = await this.fetchRunEventPage(accessToken, runId, offset, {
+                  signal: controller.signal,
+                });
                 if (aborted) return;
                 if (!page.hasAllSequences) {
                   throw new Error(invalid);
@@ -287,7 +314,7 @@ export class QaArmyApiClient {
         throw new Error(invalid);
       }
       pagesFetched += 1;
-      const nextPage = await this.fetchRunEventPage(accessToken, runId, coverage.covered);
+      const nextPage = await this.fetchRunEventPage(accessToken, runId, coverage.covered, { kinds: activeKinds });
       pages.push(nextPage);
       coverage = stitchRunEventPages(pages);
     }
