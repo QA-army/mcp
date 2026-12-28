@@ -1,11 +1,12 @@
 {
   "repository": "https://github.com/QA-army/cli",
-  "revision": "d58b7c49530010c0bf0f1504a460c28589dd023e",
+  "revision": "047a4bcdfbb7c9ba0f1ed690e2bdd834b2ee3df0",
   "files": {
-    "agent-access-token.ts": "c0e89fd0b409ea51b3281233304486b5d9e6ace1150a99889c8c6fcd6e3c870d",
-    "agent-auth-store.ts": "8222dfe747f26c5e0c538f54166eecf55e6339d06356f25b5c444dc116b51b95",
+    "agent-access-token.ts": "e9a6c67542ea9ba79e6a87f68589ac3ea37eee66999aa3f93b2439ff3261aa1a",
+    "agent-auth-store.ts": "4899d00d128f414f842748e3490ebe63389077d80fa5648249633f31f37f203d",
     "agent-credential-lock.ts": "9a63af7ad8787861ed481de418a04055a91de8258ebee8450cf0833b4e37e047",
-    "auth-store.ts": "4179a04bba2dc42109bd4cac690534d49acf232ef06ed9a0fdb446d77f16949c",
-    "workos-agent-registration.ts": "7c92105b85613eb459303d8ac35068f9b16a2cbbb10737ef39900f792c295a23"
+    "agent-endpoints.ts": "ca26ad4849e14d0969a68f9b1525e5aa0f331b27a1b9756bd469a680cbe9fbe8",
+    "auth-store.ts": "eed0d8680255589d69d9c5e0a72792b410bc115d66e6200042a148ecc5f8c117",
+    "workos-agent-registration.ts": "756f1972be1dd8adde0d9e26047a926ed9e9e93f451af38206adcec355ee2d4d"
   }
 }
