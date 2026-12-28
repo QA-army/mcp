@@ -7,6 +7,7 @@ import {
   resolveCanonicalApiBaseUrl,
   sanitizeEvidenceCatalog,
 } from "../src/api.js";
+import { projectStepOutcomes, RUN_EVENTS_V2_MEDIA_TYPE } from "../src/run-steps.js";
 
 const WORKSPACE_ID = `wsp_${"1".repeat(32)}`;
 const PROJECT_ID = `prj_${"2".repeat(32)}`;
@@ -333,5 +334,470 @@ describe("QaArmyApiClient", () => {
     });
     expect(statusAlias.usage_status).toBe("AUTHORITATIVE");
     expect(statusAlias.runs_remaining).toBe(88);
+  });
+});
+
+type TestRunEvent = {
+  readonly schema_version: "run-event.v2";
+  readonly event_id: string;
+  readonly sequence: number;
+  readonly run_id: string;
+  readonly attempt: number;
+  readonly kind: string;
+  readonly type: string;
+  readonly outcome?: string;
+  readonly correlation: Record<string, unknown>;
+  readonly safe_payload: Record<string, unknown>;
+};
+
+function runWithSavedSteps(
+  numSteps: number,
+  status: "READY" | "RUNNING" | "PASSED" | "FAILED" | "ERROR" | "CANCELLED" = "PASSED",
+) {
+  const base = validRunObject(status === "RUNNING" ? "PASSED" : status);
+  return {
+    ...base,
+    status,
+    completed_at: status === "RUNNING" ? null : base.completed_at,
+    outcome_summary: status === "RUNNING" ? null : base.outcome_summary,
+    saved_steps: {
+      context_hash: base.context_hash,
+      steps: Array.from({ length: numSteps }, (_, i) => ({
+        id: `stp_${String(i).padStart(32, "0")}`,
+        position: i + 1,
+        type: i % 3 === 0 ? "assert" : "act",
+        instruction: `Step ${i + 1} check`,
+      })),
+    },
+  };
+}
+
+function buildStepEvents(sequences: readonly number[], numSteps: number): TestRunEvent[] {
+  const events: TestRunEvent[] = [];
+  const total = sequences.length;
+  const perStep = Math.max(2, Math.floor(total / numSteps));
+  let idx = 0;
+  for (let s = 0; s < numSteps && idx < total; s += 1) {
+    const stepId = `stp_${String(s).padStart(32, "0")}`;
+    const startSeq = sequences[idx++]!;
+    events.push({
+      schema_version: "run-event.v2",
+      event_id: `evt_${startSeq}`,
+      sequence: startSeq,
+      run_id: RUN_ID,
+      attempt: 1,
+      kind: "step.state",
+      type: "STARTED",
+      correlation: { step_id: stepId },
+      safe_payload: {},
+    });
+    for (let j = 0; j < perStep - 2 && idx < total - 1; j += 1) {
+      const actSeq = sequences[idx++]!;
+      events.push({
+        schema_version: "run-event.v2",
+        event_id: `evt_${actSeq}`,
+        sequence: actSeq,
+        run_id: RUN_ID,
+        attempt: 1,
+        kind: "action",
+        type: "ACTION",
+        correlation: { step_id: stepId },
+        safe_payload: { index: j },
+      });
+    }
+    if (idx < total) {
+      const doneSeq = sequences[idx++]!;
+      const failed = s === numSteps - 1 && total >= numSteps * 2 && s % 2 === 1;
+      events.push({
+        schema_version: "run-event.v2",
+        event_id: `evt_${doneSeq}`,
+        sequence: doneSeq,
+        run_id: RUN_ID,
+        attempt: 1,
+        kind: "step.state",
+        type: "COMPLETED",
+        outcome: failed ? "FAILED" : "PASSED",
+        correlation: { step_id: stepId },
+        safe_payload: { duration_ms: 100 + s, summary: failed ? "mismatch" : `step ${s + 1} ok` },
+      });
+    }
+  }
+  while (idx < total) {
+    const seq = sequences[idx++]!;
+    events.push({
+      schema_version: "run-event.v2",
+      event_id: `evt_${seq}`,
+      sequence: seq,
+      run_id: RUN_ID,
+      attempt: 1,
+      kind: "browser.state",
+      type: "SNAPSHOT",
+      correlation: {},
+      safe_payload: { seq },
+    });
+  }
+  return events;
+}
+
+describe("QaArmyApiClient.getRun parallel event paging", () => {
+  it("reads a single-page Run in exactly one request without extra paging overhead", async () => {
+    const run = runWithSavedSteps(5, "PASSED");
+    const events = buildStepEvents(
+      Array.from({ length: 20 }, (_, i) => i + 1),
+      5,
+    );
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(String(input));
+      expect(url.pathname).toBe(`/v1/runs/${RUN_ID}/events`);
+      expect(url.searchParams.get("after")).toBe("0");
+      expect(url.searchParams.get("limit")).toBe("500");
+      return new Response(
+        JSON.stringify({
+          schema_version: "run-event-page.v2",
+          run_id: RUN_ID,
+          run,
+          events,
+          next_after: 20,
+          high_watermark: 20,
+          has_more: false,
+          terminal: true,
+        }),
+        { status: 200, headers: { "content-type": RUN_EVENTS_V2_MEDIA_TYPE } },
+      );
+    });
+
+    const client = new QaArmyApiClient("https://api.qa.army", fetchMock);
+    const receipt = await client.getRun("token", RUN_ID);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(receipt.steps).toEqual(projectStepOutcomes(run, events, true));
+  });
+
+  it("reads a 10,000-event multi-page Run with bounded concurrency <= 8 and matches serial projection exactly", async () => {
+    const run = runWithSavedSteps(50, "PASSED");
+    const events = buildStepEvents(
+      Array.from({ length: 10_000 }, (_, i) => i + 1),
+      50,
+    );
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const requestedAfters: number[] = [];
+
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        const url = new URL(String(input));
+        expect(url.pathname).toBe(`/v1/runs/${RUN_ID}/events`);
+        const after = Number(url.searchParams.get("after") ?? "0");
+        const limit = Number(url.searchParams.get("limit") ?? "500");
+        requestedAfters.push(after);
+        // Yield across a timer so concurrent workers overlap predictably.
+        await new Promise((resolve) => setTimeout(resolve, 2));
+        const slice = events.filter((event) => event.sequence > after).slice(0, limit);
+        const nextAfter = slice.at(-1)?.sequence ?? after;
+        return new Response(
+          JSON.stringify({
+            schema_version: "run-event-page.v2",
+            run_id: RUN_ID,
+            run,
+            events: slice,
+            next_after: nextAfter,
+            high_watermark: 10_000,
+            has_more: nextAfter < 10_000,
+            terminal: nextAfter >= 10_000,
+          }),
+          { status: 200, headers: { "content-type": RUN_EVENTS_V2_MEDIA_TYPE } },
+        );
+      } finally {
+        inFlight -= 1;
+      }
+    });
+
+    const client = new QaArmyApiClient("https://api.qa.army", fetchMock);
+    const receipt = await client.getRun("token", RUN_ID);
+    expect(fetchMock).toHaveBeenCalledTimes(20);
+    expect(maxInFlight).toBeGreaterThan(1);
+    expect(maxInFlight).toBeLessThanOrEqual(8);
+    expect(requestedAfters[0]).toBe(0);
+    expect(receipt.steps).toEqual(projectStepOutcomes(run, events, true));
+  });
+
+  it("handles sparse and irregular sequence gaps via gap-safe sequential fill without losing events", async () => {
+    // Page 1 has a gap (1..250 then 751..1000 => next_after=1000), while later pages are dense (1001..2500).
+    // Speculative offsets with step=1000 fetch after=1000 (1001..1500) and after=2000 (2001..2500),
+    // leaving a gap (1500, 2000] that must be detected and filled sequentially.
+    const sequences = [
+      ...Array.from({ length: 250 }, (_, i) => i + 1),
+      ...Array.from({ length: 250 }, (_, i) => 751 + i),
+      ...Array.from({ length: 1500 }, (_, i) => 1001 + i),
+    ];
+    const run = runWithSavedSteps(20, "PASSED");
+    const events = buildStepEvents(sequences, 20);
+    const highWatermark = sequences.at(-1)!;
+    const requestedAfters: number[] = [];
+
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(String(input));
+      const after = Number(url.searchParams.get("after") ?? "0");
+      const limit = Number(url.searchParams.get("limit") ?? "500");
+      requestedAfters.push(after);
+      expect(after).toBeLessThanOrEqual(highWatermark);
+      const slice = events.filter((event) => event.sequence > after).slice(0, limit);
+      const nextAfter = slice.at(-1)?.sequence ?? after;
+      return new Response(
+        JSON.stringify({
+          schema_version: "run-event-page.v2",
+          run_id: RUN_ID,
+          run,
+          events: slice,
+          next_after: nextAfter,
+          high_watermark: highWatermark,
+          has_more: nextAfter < highWatermark,
+          terminal: nextAfter >= highWatermark,
+        }),
+        { status: 200, headers: { "content-type": RUN_EVENTS_V2_MEDIA_TYPE } },
+      );
+    });
+
+    const client = new QaArmyApiClient("https://api.qa.army", fetchMock);
+    const receipt = await client.getRun("token", RUN_ID);
+    // Gap-fill must have fetched after=1500 to close (1500, 2000].
+    expect(requestedAfters).toContain(1500);
+    expect(receipt.steps).toEqual(projectStepOutcomes(run, events, true));
+  });
+
+  it("handles a large post-page-1 sequence gap by skipping redundant queued offsets", async () => {
+    const sequences = [
+      ...Array.from({ length: 500 }, (_, i) => i + 1),
+      ...Array.from({ length: 500 }, (_, i) => 50_001 + i),
+    ];
+    const run = runWithSavedSteps(10, "PASSED");
+    const events = buildStepEvents(sequences, 10);
+    const highWatermark = sequences.at(-1)!;
+
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(String(input));
+      const after = Number(url.searchParams.get("after") ?? "0");
+      const limit = Number(url.searchParams.get("limit") ?? "500");
+      // Make after=500 resolve quickly so queued offsets beyond wave 1 can be skipped.
+      await new Promise((resolve) => setTimeout(resolve, after === 500 ? 1 : 5));
+      const slice = events.filter((event) => event.sequence > after).slice(0, limit);
+      const nextAfter = slice.at(-1)?.sequence ?? after;
+      return new Response(
+        JSON.stringify({
+          schema_version: "run-event-page.v2",
+          run_id: RUN_ID,
+          run,
+          events: slice,
+          next_after: nextAfter,
+          high_watermark: highWatermark,
+          has_more: nextAfter < highWatermark,
+          terminal: nextAfter >= highWatermark,
+        }),
+        { status: 200, headers: { "content-type": RUN_EVENTS_V2_MEDIA_TYPE } },
+      );
+    });
+
+    const client = new QaArmyApiClient("https://api.qa.army", fetchMock);
+    const receipt = await client.getRun("token", RUN_ID);
+    expect(fetchMock.mock.calls.length).toBeLessThan(20);
+    expect(receipt.steps).toEqual(projectStepOutcomes(run, events, true));
+  });
+
+  it("drains new events when a live-growing Run advances high_watermark mid-read", async () => {
+    const allEvents = buildStepEvents(
+      Array.from({ length: 2_700 }, (_, i) => i + 1),
+      20,
+    );
+    const runningRun = runWithSavedSteps(20, "RUNNING");
+    const passedRun = runWithSavedSteps(20, "PASSED");
+    let currentHighWatermark = 2_000;
+
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(String(input));
+      const after = Number(url.searchParams.get("after") ?? "0");
+      const limit = Number(url.searchParams.get("limit") ?? "500");
+
+      // Simulate out-of-order response where after=1500 finishes at watermark=2000 (has_more=false),
+      // while after=500 finishes slightly later after the Run grows to 2700 and becomes PASSED.
+      if (after === 500) {
+        await new Promise((resolve) => setTimeout(resolve, 6));
+        currentHighWatermark = 2_700;
+      } else if (after === 1500) {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+      }
+
+      const visible = allEvents.filter((event) => event.sequence <= currentHighWatermark);
+      const runSnapshot = currentHighWatermark === 2_700 ? passedRun : runningRun;
+      const slice = visible.filter((event) => event.sequence > after).slice(0, limit);
+      const nextAfter = slice.at(-1)?.sequence ?? after;
+      return new Response(
+        JSON.stringify({
+          schema_version: "run-event-page.v2",
+          run_id: RUN_ID,
+          run: runSnapshot,
+          events: slice,
+          next_after: nextAfter,
+          high_watermark: currentHighWatermark,
+          has_more: nextAfter < currentHighWatermark,
+          terminal: runSnapshot.status === "PASSED" && nextAfter >= currentHighWatermark,
+        }),
+        { status: 200, headers: { "content-type": RUN_EVENTS_V2_MEDIA_TYPE } },
+      );
+    });
+
+    const client = new QaArmyApiClient("https://api.qa.army", fetchMock);
+    const receipt = await client.getRun("token", RUN_ID);
+    expect(receipt.status).toBe("PASSED");
+    expect(receipt.steps).toEqual(projectStepOutcomes(passedRun, allEvents, true));
+  });
+
+  it("aborts in-flight pages on HTTP 429 without hammering remaining offsets and preserves getRun fallback", async () => {
+    const run = runWithSavedSteps(10, "PASSED");
+    const events = buildStepEvents(
+      Array.from({ length: 10_000 }, (_, i) => i + 1),
+      10,
+    );
+    let eventCalls = 0;
+    let abortedSignals = 0;
+
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = new URL(String(input));
+      if (!url.pathname.endsWith("/events")) {
+        return new Response(JSON.stringify({ run }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+
+      eventCalls += 1;
+      const after = Number(url.searchParams.get("after") ?? "0");
+      if (after === 500) {
+        return new Response(
+          JSON.stringify({ code: "rate_limited", message: "Too many requests" }),
+          { status: 429, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      if (after > 0) {
+        await new Promise<void>((resolve, reject) => {
+          if (init?.signal?.aborted) {
+            abortedSignals += 1;
+            reject(new DOMException("Aborted", "AbortError"));
+            return;
+          }
+          const timer = setTimeout(resolve, 25);
+          init?.signal?.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(timer);
+              abortedSignals += 1;
+              reject(new DOMException("Aborted", "AbortError"));
+            },
+            { once: true },
+          );
+        });
+      }
+
+      const slice = events.filter((event) => event.sequence > after).slice(0, 500);
+      const nextAfter = slice.at(-1)?.sequence ?? after;
+      return new Response(
+        JSON.stringify({
+          schema_version: "run-event-page.v2",
+          run_id: RUN_ID,
+          run,
+          events: slice,
+          next_after: nextAfter,
+          high_watermark: 10_000,
+          has_more: nextAfter < 10_000,
+          terminal: nextAfter >= 10_000,
+        }),
+        { status: 200, headers: { "content-type": RUN_EVENTS_V2_MEDIA_TYPE } },
+      );
+    });
+
+    const client = new QaArmyApiClient("https://api.qa.army", fetchMock);
+    const receipt = await client.getRun("token", RUN_ID);
+    // Page 1 + at most 1st concurrency wave (8) started before 429 aborts remaining 11 queued offsets.
+    expect(eventCalls).toBeLessThanOrEqual(9);
+    expect(abortedSignals).toBeGreaterThan(0);
+    expect(receipt.status).toBe("PASSED");
+    expect(receipt.steps?.every((step) => step.status === "UNKNOWN")).toBe(true);
+  });
+
+  it("respects MAX_RUN_EVENT_PAGES (20) on Runs exceeding 10,000 events and falls back identically to serial", async () => {
+    const run = runWithSavedSteps(10, "PASSED");
+    const events = buildStepEvents(
+      Array.from({ length: 10_500 }, (_, i) => i + 1),
+      10,
+    );
+    let eventCalls = 0;
+    let fallbackCalls = 0;
+
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(String(input));
+      if (!url.pathname.endsWith("/events")) {
+        fallbackCalls += 1;
+        return new Response(JSON.stringify({ run }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      eventCalls += 1;
+      const after = Number(url.searchParams.get("after") ?? "0");
+      const slice = events.filter((event) => event.sequence > after).slice(0, 500);
+      const nextAfter = slice.at(-1)?.sequence ?? after;
+      return new Response(
+        JSON.stringify({
+          schema_version: "run-event-page.v2",
+          run_id: RUN_ID,
+          run,
+          events: slice,
+          next_after: nextAfter,
+          high_watermark: 10_500,
+          has_more: nextAfter < 10_500,
+          terminal: nextAfter >= 10_500,
+        }),
+        { status: 200, headers: { "content-type": RUN_EVENTS_V2_MEDIA_TYPE } },
+      );
+    });
+
+    const client = new QaArmyApiClient("https://api.qa.army", fetchMock);
+    const receipt = await client.getRun("token", RUN_ID);
+    expect(eventCalls).toBe(20);
+    expect(fallbackCalls).toBe(1);
+    expect(receipt.status).toBe("PASSED");
+    expect(receipt.steps?.every((step) => step.status === "UNKNOWN")).toBe(true);
+  });
+
+  it("falls back cleanly to sequential pagination when high_watermark is omitted", async () => {
+    const run = runWithSavedSteps(4, "PASSED");
+    const events = buildStepEvents(
+      Array.from({ length: 1_200 }, (_, i) => i + 1),
+      4,
+    );
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(String(input));
+      const after = Number(url.searchParams.get("after") ?? "0");
+      const slice = events.filter((event) => event.sequence > after).slice(0, 500);
+      const nextAfter = slice.at(-1)?.sequence ?? after;
+      return new Response(
+        JSON.stringify({
+          schema_version: "run-event-page.v2",
+          run_id: RUN_ID,
+          run,
+          events: slice,
+          next_after: nextAfter,
+          has_more: nextAfter < 1_200,
+          terminal: nextAfter >= 1_200,
+        }),
+        { status: 200, headers: { "content-type": RUN_EVENTS_V2_MEDIA_TYPE } },
+      );
+    });
+
+    const client = new QaArmyApiClient("https://api.qa.army", fetchMock);
+    const receipt = await client.getRun("token", RUN_ID);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(receipt.steps).toEqual(projectStepOutcomes(run, events, true));
   });
 });
