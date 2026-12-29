@@ -57,6 +57,7 @@ describe("QA.army MCP Run parity", () => {
     expect(JSON.parse(String(request.mock.calls[1]?.[1]?.body))).toEqual(update);
     for (const step of [
       { type: "javascript", instruction: "Run script", enabled: true },
+      { type: "microphone", instruction: "Speak into mic", enabled: true },
       { type: "assert", instruction: "Check", enabled: true, verification },
       { type: "screenshot", instruction: "Capture", enabled: true, verification },
       { ...signup, account_id: null },
@@ -64,8 +65,9 @@ describe("QA.army MCP Run parity", () => {
     ]) {
       expect((await client.callTool({ name: "tests.create", arguments: { ...args, steps: [step] } })).isError).toBe(true);
     }
+    expect((await client.callTool({ name: "tests.create", arguments: { ...args, steps: [{ type: "files", instruction: "Upload CSV", enabled: true }] } })).isError).not.toBe(true);
     expect((await client.callTool({ name: "tests.update", arguments: { ...update, test_id: source_test.id, version: 2, source_test } })).isError).toBe(true);
-    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenCalledTimes(3);
   });
   it("maps PR settings with stable PUT idempotency and rejects invented authority",async()=>{
     const request=vi.fn<typeof fetch>(async()=>new Response(JSON.stringify({enabled:false}),{status:200}));
