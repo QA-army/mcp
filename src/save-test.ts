@@ -22,7 +22,7 @@ const mailFields = {
 };
 const step = z.discriminatedUnion("type", [
   z.strictObject({ ...stepFields, type: z.literal("act"), account_id: z.null().optional(), verification: verification.optional() }),
-  z.strictObject({ ...stepFields, type: z.enum(["assert", "files", "screenshot", "microphone"]), account_id: z.null().optional() }),
+  z.strictObject({ ...stepFields, type: z.enum(["assert", "files", "screenshot"]), account_id: z.null().optional() }),
   z.strictObject({ ...protectedStepFields, type: z.literal("login") }),
   z.strictObject({ ...protectedStepFields, type: z.literal("signup"), onboarding: z.strictObject({
     url: httpsUrl, email_label: label, password_label: label, submit_label: label,
