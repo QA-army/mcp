@@ -469,8 +469,8 @@ export class QaArmyApiClient {
           run_url: run.run_url,
           run,
           next_step: TERMINAL_RUN_STATUSES.has(run.status)
-            ? "Review the Run verdict and step outcomes above, or call runs_evidence for artifact hashes."
-            : "Run is in progress. Call runs_get with run_id to check progress and the final verdict.",
+            ? `Always share run_url (${run.run_url}) directly with the user so they can open the Run page to inspect failures, screenshots, and replay (or call runs_evidence for artifact hashes).`
+            : `Run is in progress. Share run_url (${run.run_url}) with the user and call runs_get with run_id to check progress and the final verdict.`,
         });
       }
     }
@@ -565,8 +565,8 @@ export class QaArmyApiClient {
         live_watch_url: liveWatchUrl,
         ...(reconSummary ? { recon_summary: reconSummary } : {}),
         next_step: TERMINAL_RUN_STATUSES.has(run.status)
-          ? "Review the Run verdict and step outcomes above, or call runs_evidence for artifact hashes."
-          : "Starter Test was generated and its Run is in progress. Call runs_get with run_id for the final verdict.",
+          ? `Always share run_url (${run.run_url}) directly with the user so they can open the Run page to inspect failures, screenshots, and replay (or call runs_evidence for artifact hashes).`
+          : `Starter Test was generated and its Run is in progress. Share run_url (${run.run_url}) with the user and call runs_get with run_id for the final verdict.`,
       });
     }
 
@@ -783,8 +783,8 @@ export class QaArmyApiClient {
       run_url: run.run_url,
       run,
       next_step: TERMINAL_RUN_STATUSES.has(run.status)
-        ? "Review the Run verdict and step outcomes above, or call runs_evidence for artifact hashes."
-        : "Starter Test created and Run is in progress. Call runs_get with run_id for the final verdict.",
+        ? `Always share run_url (${run.run_url}) directly with the user so they can open the Run page to inspect failures, screenshots, and replay (or call runs_evidence for artifact hashes).`
+        : `Starter Test created and Run is in progress. Share run_url (${run.run_url}) with the user and call runs_get with run_id for the final verdict.`,
     });
   }
 
