@@ -511,8 +511,8 @@ export function createVenkatMcpServer(options: VenkatMcpOptions) {
             run_url: run.run_url,
             run,
             next_step: terminalStatuses.has(run.status)
-              ? "Review the Run verdict above or call runs.evidence for artifact hashes."
-              : "Run is in progress. Call runs.get with run_id to check completion.",
+              ? `Always share run_url (${run.run_url}) directly with the user so they can open the Run page to inspect failures, screenshots, and replay (or call runs.evidence for artifact hashes).`
+              : `Share run_url (${run.run_url}) with the user so they can watch live, and call runs.get with run_id to check completion.`,
           };
         }
       }
@@ -566,8 +566,8 @@ export function createVenkatMcpServer(options: VenkatMcpOptions) {
             run_url: run.run_url,
             run,
             next_step: terminalStatuses.has(run.status)
-              ? "Review the Run verdict above or call runs.evidence for artifact hashes."
-              : "Starter Test created and Run is in progress. Call runs.get with run_id for the final verdict.",
+              ? `Always share run_url (${run.run_url}) directly with the user so they can open the Run page to inspect failures, screenshots, and replay (or call runs.evidence for artifact hashes).`
+              : `Starter Test created and Run is in progress. Share run_url (${run.run_url}) with the user and call runs.get with run_id for the final verdict.`,
           };
         }
         throw err;
@@ -611,8 +611,8 @@ export function createVenkatMcpServer(options: VenkatMcpOptions) {
           live_watch_url: liveWatchUrl,
           ...(gen.recon_summary && typeof gen.recon_summary === "object" ? { recon_summary: gen.recon_summary } : {}),
           next_step: terminalStatuses.has(run.status)
-            ? "Review the Run verdict above or call runs.evidence for artifact hashes."
-            : "Starter Test generated and Run is in progress. Call runs.get with run_id for the final verdict.",
+            ? `Always share run_url (${run.run_url}) directly with the user so they can open the Run page to inspect failures, screenshots, and replay (or call runs.evidence for artifact hashes).`
+            : `Starter Test generated and Run is in progress. Share run_url (${run.run_url}) with the user and call runs.get with run_id for the final verdict.`,
         };
       }
 
