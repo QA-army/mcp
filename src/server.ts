@@ -241,9 +241,59 @@ export function createVenkatMcpServer(options: VenkatMcpOptions) {
     inputSchema: z.object({ project_id: projectId }), outputSchema: genericOutput, annotations: readOnly,
   }, async ({ project_id }) => result(() => api.operation(`/v1/projects/${encodeURIComponent(project_id)}/tests`)));
   server.registerTool("tests.create", {
-    description: "Create a durable Test and ordered steps in one authorized Project. Optional platform is web, ios, android, desktop, or mac, and every plan accepts every value. Omit it to keep the platform implied by native_target (web when absent). ios, android, desktop, and mac require the matching native_target. Saving does not start a Run. Server validation errors are passed through.",
-    inputSchema: saveTestFields.extend({ project_id: projectId, source_test: sourceTest.optional() }), outputSchema: genericOutput, annotations: mutate,
-  }, async ({ project_id, ...body }) => result(() => api.operation(`/v1/projects/${encodeURIComponent(project_id)}/tests`, "POST", body)));
+    description: "Create a durable Test and ordered steps in one authorized Project (prefer tests.update or pass upsert_by_name=true when iterating on an existing Test so you do not consume all 10 Free saved-Test slots on scratch drafts). For file uploads, use step type 'files' and name a built-in fixture (sample.pdf, sample.png, sample.csv, sample.json, or sample.txt) in instruction — no pre-upload needed. Optional platform is web, ios, android, desktop, or mac, and every plan accepts every value. Omit it to keep the platform implied by native_target (web when absent). ios, android, desktop, and mac require the matching native_target. Saving does not start a Run. Server validation errors are passed through.",
+    inputSchema: saveTestFields.extend({
+      project_id: projectId,
+      source_test: sourceTest.optional(),
+      upsert_by_name: z.boolean().optional().describe("When true, updates an existing active Test in this Project with the exact same name instead of creating a duplicate saved Test."),
+    }),
+    outputSchema: genericOutput,
+    annotations: mutate,
+  }, async ({ project_id, upsert_by_name, ...body }) => result(async () => {
+    const findExistingByName = async () => {
+      const listed = await api.operation(`/v1/projects/${encodeURIComponent(project_id)}/tests`);
+      const items = Array.isArray(listed.tests) ? listed.tests : [];
+      for (const item of items) {
+        if (
+          item &&
+          typeof item === "object" &&
+          typeof (item as { id?: unknown }).id === "string" &&
+          typeof (item as { version?: unknown }).version === "number" &&
+          typeof (item as { name?: unknown }).name === "string" &&
+          (item as { name: string }).name.trim().toLowerCase() === body.name.trim().toLowerCase()
+        ) {
+          return item as { id: string; version: number };
+        }
+      }
+      return undefined;
+    };
+
+    if (upsert_by_name) {
+      const match = await findExistingByName();
+      if (match) {
+        const { source_test: _ignored, ...updateBody } = body;
+        return api.operation(`/v1/tests/${encodeURIComponent(match.id)}`, "PUT", updateBody, match.version);
+      }
+    }
+
+    try {
+      return await api.operation(`/v1/projects/${encodeURIComponent(project_id)}/tests`, "POST", body);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409) {
+        const match = await findExistingByName().catch(() => undefined);
+        if (match) {
+          const { source_test: _ignored, ...updateBody } = body;
+          return api.operation(`/v1/tests/${encodeURIComponent(match.id)}`, "PUT", updateBody, match.version);
+        }
+        throw new ApiError(
+          error.status,
+          error.code,
+          `${error.message} Recovery: call tests.update on an existing Test ID (or pass upsert_by_name=true) instead of creating duplicate drafts, call tests.archive to free a slot, or upgrade at https://app.qa.army/billing.`,
+        );
+      }
+      throw error;
+    }
+  }));
   server.registerTool("tests.get", {
     description: "Get one authorized Test with ordered steps.",
     inputSchema: z.object({ test_id: testId }), outputSchema: genericOutput, annotations: readOnly,

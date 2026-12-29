@@ -22,7 +22,13 @@ const mailFields = {
 };
 const step = z.discriminatedUnion("type", [
   z.strictObject({ ...stepFields, type: z.literal("act"), account_id: z.null().optional(), verification: verification.optional() }),
-  z.strictObject({ ...stepFields, type: z.enum(["assert", "files", "screenshot"]), account_id: z.null().optional() }),
+  z.strictObject({
+    ...stepFields,
+    type: z.enum(["assert", "files", "screenshot"]).describe(
+      "Step type: 'assert' checks visible UI state; 'files' attaches a zero-setup built-in synthetic fixture file (mention sample.pdf, sample.png, sample.csv, sample.json, or sample.txt in instruction — no prior file upload required); 'screenshot' captures an explicit evidence frame.",
+    ),
+    account_id: z.null().optional(),
+  }),
   z.strictObject({ ...protectedStepFields, type: z.literal("login") }),
   z.strictObject({ ...protectedStepFields, type: z.literal("signup"), onboarding: z.strictObject({
     url: httpsUrl, email_label: label, password_label: label, submit_label: label,
