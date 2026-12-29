@@ -915,4 +915,98 @@ describe("QA.army Cloud MCP Server", () => {
     expect(JSON.parse(filledResult.content[0]!.text)).not.toHaveProperty("next_action");
     expect(filledResult.structuredContent).not.toHaveProperty("next_action");
   });
+
+  it("handles Startup Workspace usage, UNAVAILABLE usage, and platform PRVerification payloads with run_id: null over /mcp", async () => {
+    let usageMode: "startup" | "unavailable" = "startup";
+    const apiFetch = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith(`/v1/workspaces/${WORKSPACE_ID}`)) {
+        if (usageMode === "startup") {
+          return new Response(
+            JSON.stringify({
+              workspace: { id: WORKSPACE_ID, slug: "acme", name: "Acme" },
+              usage: { usage_status: "AUTHORITATIVE", plan_name: "Startup", included_runs: 750, runs_consumed: 25, runs_reserved: 0, runs_remaining: 725 },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            workspace: { id: WORKSPACE_ID, slug: "acme", name: "Acme" },
+            usage: { usage_status: "UNAVAILABLE", plan_name: null, runs_consumed: null, runs_reserved: null, runs_remaining: null, resets_at: null },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.endsWith(`/v1/pr-verifications/${PR_VERIFICATION_ID}`)) {
+        return new Response(
+          JSON.stringify({
+            verification: {
+              id: PR_VERIFICATION_ID,
+              project_id: PROJECT_ID,
+              repository_full_name: "QA-army/demo",
+              pr_number: 231,
+              head_sha: "abc123def456",
+              status: "RUNNING",
+              runs: [{ test_id: TEST_ID, name: "Dynamic checkout", run_id: null, status: null }],
+              regression_runs: [{ test_id: `tst_${"8".repeat(32)}`, name: "Login", run_id: RUN_ID, status: "PASSED" }],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("{}", { status: 404 });
+    });
+
+    const token = "workos_oauth_bearer_token_wave0";
+    const { server } = createQaArmyCloudServer({
+      apiBaseUrl: "https://api.qa.army",
+      oauth: createMockWorkOSOAuth(token),
+      fetch: apiFetch,
+    });
+    primeTestViews(server);
+    servers.push(server);
+
+    const startupRes = await server.fetch(
+      mcpRequest({ jsonrpc: "2.0", id: 70, method: "tools/call", params: { name: "account_free_tier_status", arguments: { workspace_id: WORKSPACE_ID } } }, token),
+    );
+    const startupRpc = await parseMcpResponse(startupRes);
+    expect((startupRpc.result as { structuredContent: Record<string, unknown> }).structuredContent).toMatchObject({
+      plan_name: "Startup",
+      usage_status: "AUTHORITATIVE",
+      saved_tests_limit: null,
+      included_runs_limit: 750,
+      runs_remaining: 725,
+      max_concurrent_runs: 5,
+      max_fix_draft_prs: null,
+    });
+
+    usageMode = "unavailable";
+    const unavailRes = await server.fetch(
+      mcpRequest({ jsonrpc: "2.0", id: 71, method: "tools/call", params: { name: "account_free_tier_status", arguments: { workspace_id: WORKSPACE_ID } } }, token),
+    );
+    const unavailRpc = await parseMcpResponse(unavailRes);
+    expect((unavailRpc.result as { structuredContent: Record<string, unknown> }).structuredContent).toMatchObject({
+      plan_name: null,
+      usage_status: "UNAVAILABLE",
+      saved_tests_limit: null,
+      included_runs_limit: null,
+      runs_remaining: null,
+      max_concurrent_runs: null,
+      max_fix_draft_prs: null,
+    });
+
+    const prRes = await server.fetch(
+      mcpRequest({ jsonrpc: "2.0", id: 72, method: "tools/call", params: { name: "prs_get", arguments: { verification_id: PR_VERIFICATION_ID } } }, token),
+    );
+    const prRpc = await parseMcpResponse(prRes);
+    expect((prRpc.result as { isError?: boolean; structuredContent: Record<string, unknown> }).isError).not.toBe(true);
+    expect((prRpc.result as { structuredContent: Record<string, unknown> }).structuredContent).toMatchObject({
+      repository: "QA-army/demo",
+      regression_status: "PASSED",
+      dynamic_status: "RUNNING",
+      verdict: "RUNNING",
+      total_runs: 2,
+    });
+  });
 });

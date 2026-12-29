@@ -375,7 +375,7 @@ export function createVenkatMcpServer(options: VenkatMcpOptions) {
         mimeType: MCP_APP_MIME_TYPE,
         text: renderMcpAppCardHtml({
           title: "Connect Integrations & Optional BYOK",
-          body: "Connect GitHub, Vercel, or optional BYOK keys in your Project Integrations tab. Screen and network recording pause automatically while entering secrets.",
+          body: "Connect GitHub, Vercel, or optional BYOK keys in your Project Integrations handoff tab using the KMS-encrypted vault. Direct vault entry runs without a recorded browser session; during an active Run, pause capture explicitly in Live View before entering secrets.",
           ctaLabel: "Open Integrations",
           ctaHref: "https://app.qa.army/dashboard",
         }),
@@ -409,7 +409,7 @@ export function createVenkatMcpServer(options: VenkatMcpOptions) {
   ));
 
   server.registerTool("integrations.connect_card", {
-    description: "Render a 1-click Integrations & optional BYOK connect MCP App card with secret-free Live View guarantees.",
+    description: "Render a 1-click Integrations & optional BYOK connect MCP App card deep-linking to the Project Integrations handoff tab with KMS-encrypted vault and explicit active-Run capture-pause controls.",
     inputSchema: z.strictObject({
       project_id: projectId,
       workspace_slug: z.string().min(1).max(80).optional(),

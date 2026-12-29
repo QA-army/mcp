@@ -88,16 +88,16 @@ describe("QA.army Cloud MCP App Views", () => {
         workspace_slug: "acme",
         workspace_name: "Acme Workspace",
         workspace_url: "https://app.qa.army/dashboard/acme/projects",
-        plan_name: "Free",
+        plan_name: null,
         usage_status: "UNAVAILABLE",
-        saved_tests_limit: 10,
+        saved_tests_limit: null,
         saved_tests_used: null,
         included_runs_limit: null,
         runs_consumed: null,
         runs_reserved: null,
         runs_remaining: null,
-        max_concurrent_runs: 2,
-        max_fix_draft_prs: 3,
+        max_concurrent_runs: null,
+        max_fix_draft_prs: null,
         resets_at: null,
       },
     };
@@ -105,6 +105,41 @@ describe("QA.army Cloud MCP App Views", () => {
     const html = renderToStaticMarkup(<FreeTierStatusView />);
     expect(html).toContain("Unavailable");
     expect(html).not.toContain("100 / 100");
+    expect(html).not.toContain("10 max");
+    expect(html).not.toContain("2 parallel");
+    expect(html).not.toContain("null");
+  });
+
+  it("renders Unlimited saved Tests and 5 parallel concurrency for Startup Workspaces", () => {
+    mockToolContext = {
+      status: "ready",
+      toolInput: { workspace_id: `wsp_${"1".repeat(32)}` },
+      toolOutput: {
+        workspace_id: `wsp_${"1".repeat(32)}`,
+        workspace_slug: "acme",
+        workspace_name: "Acme Startup",
+        workspace_url: "https://app.qa.army/dashboard/acme/projects",
+        plan_name: "Startup",
+        usage_status: "AUTHORITATIVE",
+        saved_tests_limit: null,
+        saved_tests_used: null,
+        included_runs_limit: 750,
+        runs_consumed: 50,
+        runs_reserved: 0,
+        runs_remaining: 700,
+        max_concurrent_runs: 5,
+        max_fix_draft_prs: null,
+        resets_at: "2027-01-01T00:00:00.000Z",
+      },
+    };
+
+    const html = renderToStaticMarkup(<FreeTierStatusView />);
+    expect(html).toContain("Startup");
+    expect(html).toContain("700 / 750");
+    expect(html).toContain("Unlimited");
+    expect(html).toContain("5 parallel");
+    expect(html).not.toContain("10 max");
+    expect(html).not.toContain("2 parallel");
   });
 
   it("renders Run verdict, step outcomes, and replay CTA", () => {
@@ -173,5 +208,38 @@ describe("QA.army Cloud MCP App Views", () => {
     expect(html).toContain("human reviewers approve and merge pull requests");
     expect(html.toLowerCase()).not.toContain("ready to merge");
     expect(html).toContain("border-radius:0");
+  });
+
+  it("renders unstarted PR tests (run_id: null) alongside regression runs without crashing", () => {
+    const prvId = `prv_${"5".repeat(32)}`;
+    mockToolContext = {
+      status: "ready",
+      toolInput: { verification_id: prvId },
+      toolOutput: {
+        id: prvId,
+        project_id: `prj_${"2".repeat(32)}`,
+        status: "RUNNING",
+        verdict: "RUNNING",
+        pr_number: 232,
+        head_sha: "deadbeef12345678",
+        repository: "QA-army/demo",
+        regression_status: "PASSED",
+        dynamic_status: "RUNNING",
+        runs: [
+          { run_id: `run_${"4".repeat(32)}`, test_id: `tst_${"1".repeat(32)}`, test_name: "Sign in", suite: "regression", status: "PASSED" },
+          { run_id: null, test_id: `tst_${"2".repeat(32)}`, test_name: "Dynamic Checkout", suite: "dynamic", status: "PENDING" },
+        ],
+        total_runs: 2,
+        truncated: false,
+        app_url: "https://app.qa.army/dashboard",
+        human_review_note: "Verification evidence reflects observed Runs on this PR head; human reviewers approve and merge pull requests.",
+      },
+    };
+
+    const html = renderToStaticMarkup(<PrVerificationView />);
+    expect(html).toContain("Sign in (regression)");
+    expect(html).toContain("Dynamic Checkout (dynamic)");
+    expect(html).toContain("PENDING");
+    expect(html).toContain("PASSED");
   });
 });

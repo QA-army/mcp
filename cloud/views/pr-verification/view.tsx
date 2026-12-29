@@ -98,9 +98,9 @@ export default function PrVerificationView() {
             <div style={{ color: palette.muted }}>No Runs recorded for this PR verification yet.</div>
           ) : (
             <div style={{ display: "grid", gap: "6px" }}>
-              {pr.runs.map((run) => (
+              {pr.runs.map((run, idx) => (
                 <div
-                  key={run.run_id}
+                  key={`${run.suite ?? "suite"}-${run.run_id ?? run.test_id ?? "unstarted"}-${idx}`}
                   style={{
                     borderRadius: 0,
                     display: "flex",
@@ -114,7 +114,7 @@ export default function PrVerificationView() {
                 >
                   <div style={{ minWidth: 0 }}>
                     <div style={{ fontWeight: 600 }}>
-                      {run.test_name ?? run.run_id}
+                      {run.test_name ?? run.run_id ?? run.test_id ?? "Unstarted test"}
                       {run.suite ? ` (${run.suite})` : ""}
                     </div>
                     {run.outcome_summary ? (
