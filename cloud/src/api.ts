@@ -6,7 +6,12 @@ import {
   runIdSchema,
   runReceiptSchema,
 } from "./schemas.js";
-import { projectStepOutcomes, RUN_EVENTS_V2_MEDIA_TYPE, type StepOutcome } from "./run-steps.js";
+import {
+  projectStepOutcomes,
+  RUN_EVENTS_V2_MEDIA_TYPE,
+  STEP_OUTCOME_EVENT_KINDS,
+  type StepOutcome,
+} from "./run-steps.js";
 import { sanitizeSafeText } from "./safe-text.js";
 import type * as z from "zod";
 
@@ -71,14 +76,28 @@ export interface ApiRequestOptions {
   readonly version?: number;
   readonly idempotencyKey?: string;
   readonly accept?: string;
+  readonly signal?: AbortSignal;
 }
 
 const RUN_EVENTS_PAGE_LIMIT = 500;
 const MAX_RUN_EVENT_PAGES = 20;
+const RUN_EVENTS_CONCURRENCY = 8;
 
 interface RunEventLedger {
   readonly run: Record<string, unknown>;
   readonly events: readonly Record<string, unknown>[];
+  readonly terminal: boolean;
+}
+
+interface RunEventPage {
+  readonly after: number;
+  readonly run: Record<string, unknown>;
+  readonly events: readonly Record<string, unknown>[];
+  readonly firstSeq: number | undefined;
+  readonly hasAllSequences: boolean;
+  readonly nextAfter: number;
+  readonly highWatermark: number | undefined;
+  readonly hasMore: boolean;
   readonly terminal: boolean;
 }
 
@@ -131,7 +150,7 @@ export class QaArmyApiClient {
    * and steps agree. If the ledger is unreadable, the verdict still loads and its steps stay UNKNOWN.
    */
   async getRun(accessToken: string, runId: string): Promise<RunReceipt> {
-    const ledger = await this.readRunEvents(accessToken, runId).catch(() => undefined);
+    const ledger = await this.readRunEvents(accessToken, runId, STEP_OUTCOME_EVENT_KINDS).catch(() => undefined);
     if (ledger) {
       return parseRunReceipt(ledger.run, projectStepOutcomes(ledger.run, ledger.events, ledger.terminal));
     }
@@ -140,33 +159,171 @@ export class QaArmyApiClient {
     return parseRunReceipt(run, projectStepOutcomes(run, null, false));
   }
 
-  private async readRunEvents(accessToken: string, runId: string): Promise<RunEventLedger> {
+  private async fetchRunEventPage(
+    accessToken: string,
+    runId: string,
+    after: number,
+    options: { readonly kinds?: readonly string[] | undefined; readonly signal?: AbortSignal } = {},
+  ): Promise<RunEventPage> {
     const invalid = "QA.army returned an invalid Run event page";
+    const { kinds, signal } = options;
+    const kindsQuery = kinds ? `&kinds=${encodeURIComponent(kinds.join(","))}` : "";
+    const body = await this.operation(
+      accessToken,
+      `/v1/runs/${encodeURIComponent(runId)}/events?after=${after}&limit=${RUN_EVENTS_PAGE_LIMIT}${kindsQuery}`,
+      { accept: RUN_EVENTS_V2_MEDIA_TYPE, ...(signal ? { signal } : {}) },
+    );
+    const run = asRecord(body.run, invalid);
+    if (body.schema_version !== "run-event-page.v2" || run.id !== runId || !Array.isArray(body.events)) {
+      throw new Error(invalid);
+    }
     const events: Record<string, unknown>[] = [];
-    let after = 0;
-    for (let page = 0; page < MAX_RUN_EVENT_PAGES; page += 1) {
-      const body = await this.operation(
-        accessToken,
-        `/v1/runs/${encodeURIComponent(runId)}/events?after=${after}&limit=${RUN_EVENTS_PAGE_LIMIT}`,
-        { accept: RUN_EVENTS_V2_MEDIA_TYPE },
-      );
-      const run = asRecord(body.run, invalid);
-      if (body.schema_version !== "run-event-page.v2" || run.id !== runId || !Array.isArray(body.events)) {
+    let firstSeq: number | undefined;
+    let lastSeq: number | undefined;
+    let hasAllSequences = true;
+    for (const value of body.events) {
+      const event = asRecord(value, invalid);
+      if (event.run_id !== runId) throw new Error(invalid);
+      const seq = readNonNegInt(event.sequence);
+      if (seq === undefined) {
+        hasAllSequences = false;
+      } else {
+        if (firstSeq === undefined || seq < firstSeq) firstSeq = seq;
+        if (lastSeq === undefined || seq > lastSeq) lastSeq = seq;
+      }
+      events.push(event);
+    }
+    const hasMore = body.has_more === true;
+    const rawNext = readNonNegInt(body.next_after);
+    if (hasMore && (rawNext === undefined || rawNext <= after)) {
+      throw new Error(invalid);
+    }
+    const nextAfter = rawNext ?? lastSeq ?? after;
+    if (nextAfter < after) {
+      throw new Error(invalid);
+    }
+    return {
+      after,
+      run,
+      events,
+      firstSeq,
+      hasAllSequences,
+      nextAfter,
+      highWatermark: readNonNegInt(body.high_watermark),
+      hasMore,
+      terminal: body.terminal === true,
+    };
+  }
+
+  /**
+   * Read the ledger, asking the API for only `kinds` when given. An API without that filter either
+   * rejects it (400) or ignores it and returns every kind; both continue as an unfiltered read.
+   */
+  private async readRunEvents(
+    accessToken: string,
+    runId: string,
+    kinds?: readonly string[],
+  ): Promise<RunEventLedger> {
+    const invalid = "QA.army returned an invalid Run event page";
+    let activeKinds = kinds;
+    const page1 = await this.fetchRunEventPage(accessToken, runId, 0, { kinds }).catch((error: unknown) => {
+      if (!kinds || !(error instanceof QaArmyApiError) || error.status !== 400) throw error;
+      activeKinds = undefined;
+      return this.fetchRunEventPage(accessToken, runId, 0);
+    });
+    if (activeKinds && page1.events.some((event) => !activeKinds?.includes(String(event.kind)))) {
+      activeKinds = undefined;
+    }
+    if (!page1.hasMore) {
+      return { run: page1.run, events: page1.events, terminal: page1.terminal };
+    }
+
+    const pages: RunEventPage[] = [page1];
+    let pagesFetched = 1;
+
+    // Offsets come from high_watermark, which counts every kind, so a filtered read pages on has_more.
+    if (
+      !activeKinds &&
+      page1.highWatermark !== undefined &&
+      page1.highWatermark > page1.nextAfter &&
+      page1.hasAllSequences
+    ) {
+      const step = Math.max(RUN_EVENTS_PAGE_LIMIT, page1.nextAfter);
+      const remainingBudget = MAX_RUN_EVENT_PAGES - pagesFetched;
+      const offsets: number[] = [];
+      for (
+        let cursor = page1.nextAfter;
+        cursor < page1.highWatermark && offsets.length < remainingBudget;
+        cursor += step
+      ) {
+        offsets.push(cursor);
+      }
+
+      if (offsets.length > 0) {
+        const controller = new AbortController();
+        let nextOffsetIndex = 0;
+        let aborted = false;
+        let firstError: unknown;
+
+        const isRedundantOffset = (offset: number): boolean =>
+          pages.some(
+            (page) =>
+              (page.after <= offset && !page.hasMore) ||
+              (page.after < offset && page.firstSeq !== undefined && offset < page.firstSeq),
+          );
+
+        const workerCount = Math.min(RUN_EVENTS_CONCURRENCY, offsets.length);
+        await Promise.all(
+          Array.from({ length: workerCount }, async () => {
+            while (!aborted) {
+              const idx = nextOffsetIndex;
+              if (idx >= offsets.length) return;
+              nextOffsetIndex += 1;
+              const offset = offsets[idx]!;
+              if (isRedundantOffset(offset)) continue;
+              pagesFetched += 1;
+              try {
+                const page = await this.fetchRunEventPage(accessToken, runId, offset, {
+                  signal: controller.signal,
+                });
+                if (aborted) return;
+                if (!page.hasAllSequences) {
+                  throw new Error(invalid);
+                }
+                pages.push(page);
+              } catch (error) {
+                if (!aborted) {
+                  aborted = true;
+                  firstError = error;
+                  controller.abort();
+                }
+                return;
+              }
+            }
+          }),
+        );
+        if (aborted) {
+          throw firstError;
+        }
+      }
+    }
+
+    let coverage = stitchRunEventPages(pages);
+    while (!coverage.reachedEnd) {
+      if (pagesFetched >= MAX_RUN_EVENT_PAGES) {
         throw new Error(invalid);
       }
-      for (const value of body.events) {
-        const event = asRecord(value, invalid);
-        if (event.run_id !== runId) throw new Error(invalid);
-        events.push(event);
-      }
-      if (body.has_more !== true) {
-        return { run, events, terminal: body.terminal === true };
-      }
-      const next = readNonNegInt(body.next_after);
-      if (next === undefined || next <= after) throw new Error(invalid);
-      after = next;
+      pagesFetched += 1;
+      const nextPage = await this.fetchRunEventPage(accessToken, runId, coverage.covered, { kinds: activeKinds });
+      pages.push(nextPage);
+      coverage = stitchRunEventPages(pages);
     }
-    throw new Error(invalid);
+
+    return {
+      run: coverage.lastPage.run,
+      events: mergeRunEventPages(pages),
+      terminal: coverage.lastPage.terminal,
+    };
   }
 
   async getRunEvidence(accessToken: string, runId: string): Promise<{ run_id: string; evidence: EvidenceItem[] }> {
@@ -218,6 +375,7 @@ export class QaArmyApiClient {
       redirect: "error",
       headers,
       ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+      ...(options.signal ? { signal: options.signal } : {}),
     });
 
     if (!response.ok) {
@@ -236,7 +394,9 @@ export class QaArmyApiClient {
                 ? errPayload.detail
                 : typeof errPayload.remediation === "string"
                   ? errPayload.remediation
-                  : undefined;
+                  : typeof errPayload.title === "string"
+                    ? errPayload.title // The REST API sends problem+json, which carries its reason in `title`.
+                    : undefined;
           if (rawMessage) {
             remediation = sanitizeSafeText(rawMessage, 240);
           }
@@ -493,6 +653,70 @@ export function normalizePrVerification(
     app_url: appUrl,
     human_review_note: "Verification evidence reflects observed Runs on this PR head; human reviewers approve and merge pull requests.",
   });
+}
+
+function stitchRunEventPages(pages: readonly RunEventPage[]): {
+  readonly covered: number;
+  readonly lastPage: RunEventPage;
+  readonly reachedEnd: boolean;
+} {
+  const sorted = [...pages].sort((left, right) => left.after - right.after || right.nextAfter - left.nextAfter);
+  let lastPage = sorted[0]!;
+  let covered = lastPage.nextAfter;
+  let maxHighWatermark = 0;
+  for (const page of sorted) {
+    if (page.highWatermark !== undefined && page.highWatermark > maxHighWatermark) {
+      maxHighWatermark = page.highWatermark;
+    }
+  }
+
+  for (let i = 1; i < sorted.length; i += 1) {
+    const page = sorted[i]!;
+    if (page.after > covered) {
+      break;
+    }
+    if (page.nextAfter > covered) {
+      covered = page.nextAfter;
+      lastPage = page;
+    } else if (
+      page.nextAfter === covered &&
+      !page.hasMore &&
+      (lastPage.hasMore ||
+        (page.highWatermark ?? 0) > (lastPage.highWatermark ?? 0) ||
+        (page.terminal && !lastPage.terminal))
+    ) {
+      lastPage = page;
+    }
+  }
+
+  const staleSnapshot = lastPage.highWatermark !== undefined && lastPage.highWatermark < maxHighWatermark;
+  return {
+    covered,
+    lastPage,
+    reachedEnd: !lastPage.hasMore && !staleSnapshot,
+  };
+}
+
+function mergeRunEventPages(pages: readonly RunEventPage[]): Record<string, unknown>[] {
+  const sortedPages = [...pages].sort((left, right) => left.after - right.after || right.nextAfter - left.nextAfter);
+  const bySequence = new Map<number, Record<string, unknown>>();
+  const unsequenced: Record<string, unknown>[] = [];
+  for (const page of sortedPages) {
+    for (const event of page.events) {
+      const seq = readNonNegInt(event.sequence);
+      if (seq !== undefined) {
+        if (!bySequence.has(seq)) {
+          bySequence.set(seq, event);
+        }
+      } else {
+        unsequenced.push(event);
+      }
+    }
+  }
+  const merged = [...bySequence.entries()]
+    .sort((left, right) => left[0] - right[0])
+    .map(([, event]) => event);
+  return unsequenced.length > 0 ? [...merged, ...unsequenced] : merged;
 }
 
 function asRecord(value: unknown, message: string): Record<string, unknown> {
