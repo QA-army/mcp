@@ -1,4 +1,4 @@
-import type { CallToolResult, MCPServer, OAuthAuth, RequestContext } from "mcp-use";
+import type { CallToolResult, MCPServer, RequestContext } from "mcp-use";
 import type { WorkOSOAuthUser } from "mcp-use/oauth/workos";
 import * as z from "zod";
 import { deriveStartRunIdempotencyKey, QaArmyApiClient, QaArmyApiError, type TestUrlOptions } from "./api.js";
@@ -557,5 +557,3 @@ export function registerQaArmyCloudTools(
     accountFreeTierStatus,
   };
 }
-
-export type { OAuthAuth };

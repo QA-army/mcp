@@ -12,10 +12,6 @@ export interface QaArmyCloudServerOptions {
   readonly oauthResource?: URL | string;
   readonly oauth?: OAuthProvider<WorkOSOAuthUser>;
   readonly fetch?: typeof fetch;
-  readonly host?: string;
-  readonly port?: number;
-  readonly allowedHosts?: string[];
-  readonly allowedOrigins?: string[];
   readonly pollIntervalMs?: number;
 }
 
@@ -53,10 +49,6 @@ export function createQaArmyCloudServer(options: QaArmyCloudServerOptions = {}) 
       "Use QA.army tools to inspect Workspaces, Projects, Tests, Runs, PR verifications, and production QA signals. For a new user or any URL-first test request, call test_url with their web app URL (and optional prompt) to auto-select or create a Workspace and Web Project, run an existing Test or start onboarding Test generation, and inspect the result. Or manage resources step by step with workspaces_list, workspaces_create, projects_create, tests_create, tests_delete, and tests_run. Never infer Workspace authority or treat missing, error, or historical Runs as merge readiness.",
     basePath: "/mcp",
     publicLandingPage: true,
-    ...(options.host !== undefined ? { host: options.host } : {}),
-    ...(options.port !== undefined ? { port: options.port } : {}),
-    ...(options.allowedHosts !== undefined ? { allowedHosts: options.allowedHosts } : {}),
-    ...(options.allowedOrigins !== undefined ? { allowedOrigins: options.allowedOrigins } : {}),
     oauth,
   });
 
