@@ -1,8 +1,7 @@
-import { createHash } from "node:crypto";
 import type { CallToolResult, MCPServer, OAuthAuth, RequestContext } from "mcp-use";
 import type { WorkOSOAuthUser } from "mcp-use/oauth/workos";
 import * as z from "zod";
-import { QaArmyApiClient, QaArmyApiError } from "./api.js";
+import { deriveStartRunIdempotencyKey, QaArmyApiClient, QaArmyApiError, type TestUrlOptions } from "./api.js";
 import {
   executionPlatformSchema,
   freeTierStatusOutputSchema,
@@ -21,6 +20,9 @@ import {
   screenIdSchema,
   testIdSchema,
   testsCreateInputSchema,
+  testsDeleteInputSchema,
+  testUrlInputSchema,
+  testUrlOutputSchema,
   verificationIdSchema,
   workspaceCreateInputSchema,
   workspaceIdSchema,
@@ -86,21 +88,10 @@ async function runTool<T extends Record<string, unknown>>(
   }
 }
 
-function deriveStartRunIdempotencyKey(runId: string, requestKey?: string): string {
-  if (!requestKey) {
-    return `start:${runId}`;
-  }
-  const candidate = `${requestKey}:start`;
-  if (candidate.length <= 128) {
-    return candidate;
-  }
-  const digest = createHash("sha256").update(requestKey).digest("hex").slice(0, 64);
-  return `start:${digest}`;
-}
-
 export function registerQaArmyCloudTools(
   server: MCPServer<WorkOSOAuthUser>,
   api: QaArmyApiClient,
+  options: TestUrlOptions = {},
 ) {
   const workspacesList = server.tool(
     {
@@ -208,19 +199,51 @@ export function registerQaArmyCloudTools(
     {
       name: "tests_create",
       title: "Create Test",
-      description: "Create a durable Test with ordered steps in one authorized Project. Optional platform is web, ios, android, desktop, or mac, and every plan accepts every value. Omit it to keep the platform implied by native_target (web when absent). ios, android, desktop, and mac require the matching native_target. Saving does not start a Run. Server validation errors are passed through.",
+      description: "Create a durable Test with ordered steps in one authorized Project. Supports act, assert, files, screenshot, login, signup, verify_otp, and verify_link steps, plus optional execution_runtime ('e2e' or 'midscene'). Optional platform is web, ios, android, desktop, or mac, and every plan accepts every value. Omit it to keep the platform implied by native_target (web when absent). ios, android, desktop, and mac require the matching native_target. Saving does not start a Run. If you hit the Free 10-Test limit, call tests_delete to remove an unused Test or upgrade.",
       inputSchema: testsCreateInputSchema,
       outputSchema: genericRecordOutputSchema,
       annotations: mutateClosedAnnotations,
     },
     ({ project_id, request_key, ...body }, ctx) =>
-      runTool(ctx, (token) =>
-        api.operation(token, `/v1/projects/${encodeURIComponent(project_id)}/tests`, {
-          method: "POST",
-          body,
-          ...(request_key ? { idempotencyKey: request_key } : {}),
-        }),
-      ),
+      runTool(ctx, async (token) => {
+        try {
+          return await api.operation(token, `/v1/projects/${encodeURIComponent(project_id)}/tests`, {
+            method: "POST",
+            body,
+            ...(request_key ? { idempotencyKey: request_key } : {}),
+          });
+        } catch (err) {
+          if (
+            err instanceof QaArmyApiError &&
+            err.status === 409 &&
+            (err.code === "plan_upgrade_required" || /free plan|10 saved tests/i.test(err.message))
+          ) {
+            const base = err.remediation ?? "The Free plan allows up to 10 saved Tests.";
+            const hint = /tests_delete/i.test(base)
+              ? base
+              : `${base} Call tests_list and tests_delete to remove an unused Test, or upgrade at https://app.qa.army/dashboard.`;
+            throw new QaArmyApiError(err.status, err.code ?? "plan_upgrade_required", hint);
+          }
+          throw err;
+        }
+      }),
+  );
+
+  const testsDelete = server.tool(
+    {
+      name: "tests_delete",
+      title: "Delete Test",
+      description: "Archive and remove an existing saved Test by test_id (reads its current version and sends DELETE with If-Match) to free a slot under the 10-Test Free plan cap.",
+      inputSchema: testsDeleteInputSchema,
+      outputSchema: genericRecordOutputSchema,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    ({ test_id }, ctx) => runTool(ctx, (token) => api.deleteTest(token, test_id)),
   );
 
   const testsRun = server.tool(
@@ -245,6 +268,24 @@ export function registerQaArmyCloudTools(
         }
         return api.startRun(token, created.id, deriveStartRunIdempotencyKey(created.id, request_key));
       }),
+  );
+
+  const testUrl = server.tool(
+    {
+      name: "test_url",
+      title: "Test URL",
+      description:
+        "One-shot QA onboarding and execution for a web URL. Automatically selects or creates a Workspace, matches or creates a Web Project for the URL, and either runs an existing enabled Web Test (when no custom prompt is given) or starts browser-first onboarding Test generation. Polls within wait_ms (default 25000, max 45000) and returns either a Run receipt (when a Run starts or completes) or live onboarding progress with generation_id, explore_run_id, live_watch_url, and next_step without timing out.",
+      inputSchema: testUrlInputSchema,
+      outputSchema: testUrlOutputSchema,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    (input, ctx) => runTool(ctx, (token) => api.testUrl(token, input, options)),
   );
 
   const screenGraphCrawl = server.tool(
@@ -500,7 +541,9 @@ export function registerQaArmyCloudTools(
     testsList,
     testsGet,
     testsCreate,
+    testsDelete,
     testsRun,
+    testUrl,
     screenGraphCrawl,
     screenGraphGet,
     screenGraphGetScreen,

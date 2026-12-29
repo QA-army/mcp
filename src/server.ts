@@ -65,7 +65,10 @@ export function createVenkatMcpServer(options: VenkatMcpOptions) {
   const api = new VenkatApi(options.baseUrl, options.accessToken, options.request);
   const server = new McpServer(
     { name: "venkat", version: manifest.version },
-    { instructions: "Manage QA.army through server-authorized REST operations. Never infer or submit Workspace scope." },
+    {
+      instructions:
+        "Manage QA.army through server-authorized REST operations. For URL-first onboarding, call test_url with a web app URL (and optional prompt) to auto-select or create a Workspace and Web Project, run an existing Test or start onboarding generation, and poll within wait_ms. Never infer or submit Workspace scope.",
+    },
   );
   const verificationId=z.string().regex(/^prv_[a-f0-9]{32}$/),integrationId=z.string().regex(/^int_[a-f0-9]{32}$/);
   const requestKey=z.string().regex(/^[A-Za-z0-9_.:-]{8,128}$/).describe("Reuse this key only when retrying the same request after an uncertain response.");
@@ -329,6 +332,254 @@ export function createVenkatMcpServer(options: VenkatMcpOptions) {
     inputSchema: z.object({ run_id: runId }), outputSchema: receipt,
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
   }, async ({ run_id }) => result(() => api.cancel(run_id)));
+
+  server.registerTool("test_url", {
+    description:
+      "One-shot QA onboarding and execution for a web URL. Auto-selects or creates a Workspace and Web Project, runs an existing enabled Web Test (when no custom prompt is given) or starts onboarding Test generation, and polls within wait_ms (default 25000, max 45000) without timing out.",
+    inputSchema: z.strictObject({
+      url: z.url().max(2048).regex(/^https?:\/\//i, "Expected an http:// or https:// URL"),
+      prompt: z.string().min(1).max(4000).optional(),
+      workspace_id: workspaceId.optional(),
+      project_id: projectId.optional(),
+      wait_ms: z.number().int().min(0).max(45_000).optional(),
+      request_key: requestKey.optional(),
+    }),
+    outputSchema: genericOutput,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  }, async ({ url, prompt, workspace_id, project_id, wait_ms, request_key }) =>
+    result(async () => {
+      const targetUrl = new URL(url.trim());
+      if ((targetUrl.protocol !== "https:" && targetUrl.protocol !== "http:") || targetUrl.username || targetUrl.password) {
+        throw new ApiError(400, "invalid_url", "Provide a valid http:// or https:// URL without embedded credentials.");
+      }
+      const cleanPrompt = prompt?.trim() ? prompt.trim() : undefined;
+      const waitMs = Math.min(45_000, Math.max(0, wait_ms ?? 25_000));
+      const deadline = Date.now() + waitMs;
+      const subKey = (suffix: string): string | undefined =>
+        request_key ? `${request_key}:${suffix}`.slice(0, 128) : undefined;
+
+      let resolvedWorkspaceId = workspace_id;
+      let workspaceSlug: string | undefined;
+      if (!resolvedWorkspaceId) {
+        const wsList = await api.operation("/v1/workspaces");
+        const workspaces = Array.isArray(wsList.workspaces) ? wsList.workspaces : [];
+        const active = workspaces.filter(
+          (w): w is Record<string, unknown> =>
+            Boolean(w) && typeof w === "object" && !Array.isArray(w) && (w as Record<string, unknown>).archived_at == null,
+        );
+        const chosen = active.find((w) => w.starred === true) ?? active[0];
+        if (chosen && typeof chosen.id === "string") {
+          resolvedWorkspaceId = chosen.id;
+          if (typeof chosen.slug === "string") workspaceSlug = chosen.slug;
+        } else {
+          const host = targetUrl.hostname.replace(/^www\./i, "") || "web-app";
+          const base = host.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "qa-app";
+          const suffix = globalThis.crypto.randomUUID().replaceAll("-", "").slice(0, 6);
+          const slug = `${base.slice(0, 38)}-${suffix}`.replace(/-{2,}/g, "-");
+          const createdWs = await api.operation("/v1/workspaces", "POST", {
+            display_name: "QA.army User",
+            name: `${host} QA`.slice(0, 80),
+            slug: slug.length >= 3 ? slug.slice(0, 48) : `qa-${suffix}`,
+          }, undefined, subKey("ws"));
+          const wsObj = createdWs.workspace as Record<string, unknown> | undefined;
+          if (!wsObj || typeof wsObj.id !== "string") throw new Error("QA.army returned an invalid Workspace");
+          resolvedWorkspaceId = wsObj.id;
+          if (typeof wsObj.slug === "string") workspaceSlug = wsObj.slug;
+        }
+      }
+
+      let resolvedProjectId = project_id;
+      let projectDashboardUrl: string | undefined;
+      if (resolvedProjectId) {
+        const prjPayload = await api.operation(`/v1/projects/${encodeURIComponent(resolvedProjectId)}`);
+        const prj = prjPayload.project as Record<string, unknown> | undefined;
+        if (prj && typeof prj.workspace_id === "string") resolvedWorkspaceId = prj.workspace_id;
+        if (prj && typeof prj.project_dashboard_url === "string") projectDashboardUrl = prj.project_dashboard_url;
+      } else {
+        const prjList = await api.operation(`/v1/workspaces/${encodeURIComponent(resolvedWorkspaceId)}/projects`);
+        const projects = Array.isArray(prjList.projects) ? prjList.projects : [];
+        const activeWeb = projects.filter(
+          (p): p is Record<string, unknown> =>
+            Boolean(p) && typeof p === "object" && !Array.isArray(p) &&
+            (p as Record<string, unknown>).archived_at == null &&
+            (p as Record<string, unknown>).type === "web",
+        );
+        const match = activeWeb.find((p) => {
+          if (typeof p.target_label !== "string") return false;
+          try { return new URL(p.target_label).origin === targetUrl.origin; } catch { return false; }
+        });
+        if (match && typeof match.id === "string") {
+          resolvedProjectId = match.id;
+          if (typeof match.project_dashboard_url === "string") projectDashboardUrl = match.project_dashboard_url;
+        } else {
+          const host = targetUrl.hostname.replace(/^www\./i, "") || "web-app";
+          const createdPrj = await api.operation(`/v1/workspaces/${encodeURIComponent(resolvedWorkspaceId)}/projects`, "POST", {
+            name: host.slice(0, 100),
+            type: "web",
+            target: { url: targetUrl.toString() },
+          }, undefined, subKey("prj"));
+          const prj = createdPrj.project as Record<string, unknown> | undefined;
+          if (!prj || typeof prj.id !== "string") throw new Error("QA.army returned an invalid Project");
+          resolvedProjectId = prj.id;
+          if (typeof prj.project_dashboard_url === "string") projectDashboardUrl = prj.project_dashboard_url;
+        }
+      }
+
+      const terminalStatuses = new Set(["PASSED", "FAILED", "ERROR", "CANCELLED"]);
+      const runAndPoll = async (targetTestId: string) => {
+        const createdRun = await api.create(targetTestId);
+        let current = createdRun.status === "READY" ? await api.start(createdRun.id) : createdRun;
+        while (!terminalStatuses.has(current.status) && Date.now() < deadline) {
+          const stepMs = Math.min(2_000, Math.max(0, deadline - Date.now()));
+          if (stepMs <= 0) break;
+          await new Promise((r) => setTimeout(r, stepMs));
+          current = await api.get(current.id);
+        }
+        return current;
+      };
+
+      if (!cleanPrompt) {
+        const testsPayload = await api.operation(`/v1/projects/${encodeURIComponent(resolvedProjectId)}/tests`);
+        const tests = Array.isArray(testsPayload.tests) ? testsPayload.tests : [];
+        const runnable = tests.find(
+          (t): t is Record<string, unknown> =>
+            Boolean(t) && typeof t === "object" && !Array.isArray(t) &&
+            (t as Record<string, unknown>).enabled === true &&
+            (t as Record<string, unknown>).native_target == null &&
+            (typeof (t as Record<string, unknown>).platform !== "string" || (t as Record<string, unknown>).platform === "web") &&
+            typeof (t as Record<string, unknown>).id === "string",
+        );
+        if (runnable && typeof runnable.id === "string") {
+          const run = await runAndPoll(runnable.id);
+          return {
+            mode: "existing_test_run",
+            status: run.status,
+            workspace_id: resolvedWorkspaceId,
+            project_id: resolvedProjectId,
+            test_id: runnable.id,
+            run_id: run.id,
+            run_url: run.run_url,
+            run,
+            next_step: terminalStatuses.has(run.status)
+              ? "Review the Run verdict above or call runs.evidence for artifact hashes."
+              : "Run is in progress. Call runs.get with run_id to check completion.",
+          };
+        }
+      }
+
+      let gen: Record<string, unknown>;
+      try {
+        const createdGen = await api.operation(
+          `/v1/projects/${encodeURIComponent(resolvedProjectId)}/test-generations`,
+          "POST",
+          { brief: cleanPrompt ?? null },
+          undefined,
+          subKey("gen"),
+        );
+        const genObj = createdGen.test_generation as Record<string, unknown> | undefined;
+        if (!genObj || typeof genObj.id !== "string") throw new Error("QA.army returned an invalid test generation");
+        gen = genObj;
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 403 && err.code === "internal_operation") {
+          const createdTestPayload = await api.operation(
+            `/v1/projects/${encodeURIComponent(resolvedProjectId)}/tests`,
+            "POST",
+            {
+              name: (cleanPrompt ?? `Verify ${targetUrl.hostname.replace(/^www\./i, "")}`).slice(0, 100),
+              enabled: true,
+              allow_web_search: false,
+              deep_thinking: false,
+              steps: [
+                { type: "act", instruction: `Open ${targetUrl.toString()}`, enabled: true },
+                {
+                  type: "assert",
+                  instruction: cleanPrompt
+                    ? `Verify ${cleanPrompt}`.slice(0, 1000)
+                    : `Verify ${targetUrl.hostname} loads primary visible content without errors`,
+                  enabled: true,
+                },
+              ],
+            },
+            undefined,
+            subKey("tst"),
+          );
+          const tst = createdTestPayload.test as Record<string, unknown> | undefined;
+          if (!tst || typeof tst.id !== "string") throw new Error("QA.army returned an invalid Test");
+          const run = await runAndPoll(tst.id);
+          return {
+            mode: "starter_test_run",
+            status: run.status,
+            workspace_id: resolvedWorkspaceId,
+            project_id: resolvedProjectId,
+            test_id: tst.id,
+            run_id: run.id,
+            run_url: run.run_url,
+            run,
+            next_step: terminalStatuses.has(run.status)
+              ? "Review the Run verdict above or call runs.evidence for artifact hashes."
+              : "Starter Test created and Run is in progress. Call runs.get with run_id for the final verdict.",
+          };
+        }
+        throw err;
+      }
+
+      const activeGenStates = new Set(["QUEUED", "DISCOVERING", "PLANNING", "VALIDATING"]);
+      while (typeof gen.status === "string" && activeGenStates.has(gen.status) && Date.now() < deadline) {
+        const stepMs = Math.min(2_000, Math.max(0, deadline - Date.now()));
+        if (stepMs <= 0) break;
+        await new Promise((r) => setTimeout(r, stepMs));
+        const polled = await api.operation(`/v1/test-generations/${encodeURIComponent(String(gen.id))}`);
+        const polledGen = polled.test_generation as Record<string, unknown> | undefined;
+        if (polledGen) gen = polledGen;
+      }
+
+      const generationId = String(gen.id);
+      const slugFromDashboard = projectDashboardUrl
+        ? /^\/dashboard\/([^/]+)\/projects\//.exec(new URL(projectDashboardUrl).pathname)?.[1]
+        : undefined;
+      const resolvedSlug = workspaceSlug ?? slugFromDashboard;
+      const liveWatchUrl = resolvedSlug
+        ? `https://app.qa.army/dashboard/${encodeURIComponent(resolvedSlug)}/projects/${encodeURIComponent(resolvedProjectId)}/preparations/${encodeURIComponent(generationId)}`
+        : "https://app.qa.army/dashboard";
+
+      if (gen.status === "FAILED") {
+        throw new ApiError(422, "test_generation_failed", typeof gen.error_code === "string" ? gen.error_code : "Test generation failed.");
+      }
+      if (gen.status === "READY" && typeof gen.test_id === "string") {
+        const run = await runAndPoll(gen.test_id);
+        return {
+          mode: "generated_test_run",
+          status: run.status,
+          workspace_id: resolvedWorkspaceId,
+          project_id: resolvedProjectId,
+          generation_id: generationId,
+          ...(typeof gen.explore_run_id === "string" ? { explore_run_id: gen.explore_run_id } : {}),
+          test_id: gen.test_id,
+          run_id: run.id,
+          run_url: run.run_url,
+          run,
+          live_watch_url: liveWatchUrl,
+          ...(gen.recon_summary && typeof gen.recon_summary === "object" ? { recon_summary: gen.recon_summary } : {}),
+          next_step: terminalStatuses.has(run.status)
+            ? "Review the Run verdict above or call runs.evidence for artifact hashes."
+            : "Starter Test generated and Run is in progress. Call runs.get with run_id for the final verdict.",
+        };
+      }
+
+      return {
+        mode: "onboarding_generation",
+        status: typeof gen.status === "string" ? gen.status : "QUEUED",
+        workspace_id: resolvedWorkspaceId,
+        project_id: resolvedProjectId,
+        generation_id: generationId,
+        explore_run_id: typeof gen.explore_run_id === "string" ? gen.explore_run_id : null,
+        recon_summary: gen.recon_summary ?? null,
+        live_watch_url: liveWatchUrl,
+        next_step:
+          "Onboarding browser exploration is running. Open live_watch_url to watch live, or call test_url again with the same url and project_id once generation completes.",
+      };
+    }),
+  );
 
   // Manufact / mcp-use MCP App cards (P1): free-tier check + 1-click claim & Integrations connect cards
   server.registerResource(

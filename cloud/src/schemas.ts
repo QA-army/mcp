@@ -258,6 +258,15 @@ export const projectCreateInputSchema = z.discriminatedUnion("type", [
   }),
 ]);
 
+export const testGenerationIdSchema = z
+  .string()
+  .regex(/^tgn_[a-f0-9]{32}$/, "Expected tgn_<32 hex> Test Generation ID")
+  .describe("Test Generation ID (tgn_<32 hex>).");
+export const exploreRunIdSchema = z
+  .string()
+  .regex(/^exp_[a-f0-9]{32}$/, "Expected exp_<32 hex> Exploration Run ID")
+  .describe("Exploration Run ID (exp_<32 hex>).");
+
 const stepFields = {
   instruction: z
     .string()
@@ -268,7 +277,10 @@ const stepFields = {
 };
 const protectedStepFields = {
   ...stepFields,
-  account_id: accountIdSchema.describe("Required Test Account ID (tac_<32 hex>) used for credentialed steps."),
+  account_id: accountIdSchema
+    .nullable()
+    .optional()
+    .describe("Test Account ID (tac_<32 hex>) required when the credentialed step is enabled."),
 };
 const verificationSchema = z.strictObject({
   expectation: z
@@ -302,36 +314,79 @@ const verificationSchema = z.strictObject({
 });
 const httpsUrl = z.url().max(2048).regex(/^https:\/\//);
 const labelSchema = z.string().min(1).max(150);
+const mailFields = {
+  sender: z.email().max(150).describe("Expected sender email address on the verification email."),
+  subject: labelSchema.describe("Expected subject line of the verification email."),
+  success_text: labelSchema.describe("Visible confirmation text displayed after email verification succeeds."),
+};
 
-export const testStepSchema = z.discriminatedUnion("type", [
-  z.strictObject({
-    ...stepFields,
-    type: z.literal("act").describe("Interactive browser or device action executed against the target URL (may submit forms or mutate target state)."),
-    account_id: z.null().optional().describe("Must be omitted or null for non-credentialed steps."),
-    verification: verificationSchema.optional().describe("Optional post-action verification expectation and deterministic checks."),
-  }),
-  z.strictObject({
-    ...stepFields,
-    type: z.enum(["assert", "files", "screenshot", "microphone"]).describe("Non-navigation check, file upload, screenshot capture, or microphone prompt step."),
-    account_id: z.null().optional().describe("Must be omitted or null for non-credentialed steps."),
-  }),
-  z.strictObject({
-    ...protectedStepFields,
-    type: z.literal("login").describe("Sign-in step using the assigned Test Account (tac_<32 hex>) on the target app."),
-  }),
-  z.strictObject({
-    ...protectedStepFields,
-    type: z.literal("signup").describe("Account signup test step targeting the configured signup URL using the assigned Test Account (tac_<32 hex>)."),
-    onboarding: z
-      .strictObject({
-        url: httpsUrl.describe("HTTPS signup URL on the target application."),
-        email_label: labelSchema.describe("Accessible label of the email input field."),
-        password_label: labelSchema.describe("Accessible label of the password input field."),
-        submit_label: labelSchema.describe("Accessible label of the signup submit button."),
-      })
-      .describe("Signup page URL and accessible form control labels for a signup step."),
-  }),
-]);
+export const testStepSchema = z
+  .discriminatedUnion("type", [
+    z.strictObject({
+      ...stepFields,
+      type: z.literal("act").describe("Interactive browser or device action executed against the target URL (may submit forms or mutate target state)."),
+      account_id: z.null().optional().describe("Must be omitted or null for non-credentialed steps."),
+      verification: verificationSchema.optional().describe("Optional post-action verification expectation and deterministic checks."),
+    }),
+    z.strictObject({
+      ...stepFields,
+      type: z.enum(["assert", "files", "screenshot"]).describe("Non-navigation check ('assert'), file upload ('files'), or screenshot capture ('screenshot')."),
+      account_id: z.null().optional().describe("Must be omitted or null for non-credentialed steps."),
+    }),
+    z.strictObject({
+      ...protectedStepFields,
+      type: z.literal("login").describe("Sign-in step using the assigned Test Account (tac_<32 hex>) on the target app."),
+    }),
+    z.strictObject({
+      ...protectedStepFields,
+      type: z.literal("signup").describe("Account signup test step targeting the configured signup URL using the assigned Test Account (tac_<32 hex>)."),
+      onboarding: z
+        .strictObject({
+          url: httpsUrl.describe("HTTPS signup URL on the target application."),
+          email_label: labelSchema.describe("Accessible label of the email input field."),
+          password_label: labelSchema.describe("Accessible label of the password input field."),
+          submit_label: labelSchema.describe("Accessible label of the signup submit button."),
+        })
+        .describe("Signup page URL and accessible form control labels for a signup step."),
+    }),
+    z.strictObject({
+      ...protectedStepFields,
+      type: z.literal("verify_otp").describe("Email one-time passcode verification step using the assigned Test Account (tac_<32 hex>)."),
+      onboarding: z
+        .strictObject({
+          ...mailFields,
+          url: httpsUrl.describe("HTTPS verification URL on the target application where the OTP code is submitted."),
+          code_label: labelSchema.describe("Accessible label of the verification code input field."),
+          submit_label: labelSchema.describe("Accessible label of the verification submit button."),
+          mail_profile: z
+            .enum(["VERIFICATION_MARKER_V1", "QA_ARMY_COGNITO_CODE_V1"])
+            .describe("Verification email matching profile ('VERIFICATION_MARKER_V1' or 'QA_ARMY_COGNITO_CODE_V1')."),
+        })
+        .describe("OTP verification URL, form control labels, and expected email metadata."),
+    }),
+    z.strictObject({
+      ...protectedStepFields,
+      type: z.literal("verify_link").describe("Email verification link step using the assigned Test Account (tac_<32 hex>)."),
+      onboarding: z
+        .strictObject({
+          ...mailFields,
+          origin: httpsUrl.describe("HTTPS origin of the target application hosting the verification route."),
+          path: z
+            .string()
+            .max(1000)
+            .regex(/^\/[A-Za-z0-9/_-]*$/)
+            .describe("Expected URL path prefix for the verification link (for example, '/verify')."),
+          mail_profile: z
+            .literal("VERIFICATION_MARKER_V1")
+            .describe("Verification email matching profile ('VERIFICATION_MARKER_V1')."),
+        })
+        .describe("Verification link origin, path, and expected email metadata."),
+    }),
+  ])
+  .refine(
+    (s) => !s.enabled || !["login", "signup", "verify_otp", "verify_link"].includes(s.type) || !!s.account_id,
+    { path: ["account_id"], message: "Enabled protected steps require an assigned Test Account" },
+  );
 
 export const testsCreateInputSchema = z.strictObject({
   project_id: projectIdSchema,
@@ -382,17 +437,64 @@ export const testsCreateInputSchema = z.strictObject({
     .optional()
     .describe("Optional native mobile or macOS/Linux desktop build target binding."),
   execution_runtime: z
-    .enum(["e2e"])
+    .enum(["e2e", "midscene"])
     .nullable()
     .optional()
-    .describe("Optional runner runtime override. Only 'e2e' is accepted; omit or pass null to use the Project default runtime."),
+    .describe("Optional runner runtime override ('e2e' or 'midscene'). Omit or pass null to use automatic server routing."),
   steps: z
     .array(testStepSchema)
     .min(1)
     .max(50)
     .refine((steps) => steps.filter((s) => s.type === "login" && s.enabled).length <= 1, "Only one enabled login step is allowed")
-    .describe("Ordered list of 1-50 Test steps."),
+    .describe("Ordered list of 1-50 runnable Test steps."),
   request_key: requestKeySchema.optional(),
+});
+
+export const testsDeleteInputSchema = z.strictObject({
+  test_id: testIdSchema,
+});
+
+export const testUrlInputSchema = z.strictObject({
+  url: z
+    .url()
+    .max(2048)
+    .regex(/^https?:\/\//i, "Expected an http:// or https:// URL")
+    .describe("Target web application URL to test (for example, 'https://app.example.com')."),
+  prompt: z
+    .string()
+    .min(1)
+    .max(4000)
+    .optional()
+    .describe("Optional scenario or goal to test on the target URL (for example, 'Verify pricing page renders and annual toggle works')."),
+  workspace_id: workspaceIdSchema
+    .optional()
+    .describe("Optional Workspace ID (wsp_<32 hex>). Omit to select your existing Workspace or create one automatically."),
+  project_id: projectIdSchema
+    .optional()
+    .describe("Optional Web Project ID (prj_<32 hex>). Omit to reuse the Project matching url or create one automatically."),
+  wait_ms: z
+    .number()
+    .int()
+    .min(0)
+    .max(45_000)
+    .optional()
+    .describe("Optional bounded wait budget in milliseconds (0-45000, default 25000) to poll onboarding generation or Run progress before returning."),
+  request_key: requestKeySchema.optional(),
+});
+
+export const testUrlOutputSchema = z.looseObject({
+  mode: z.enum(["existing_test_run", "generated_test_run", "onboarding_generation", "starter_test_run"]),
+  status: z.string(),
+  workspace_id: workspaceIdSchema,
+  project_id: projectIdSchema,
+  test_id: testIdSchema.optional(),
+  run_id: runIdSchema.optional(),
+  run_url: z.url().optional(),
+  run: runReceiptSchema.optional(),
+  generation_id: testGenerationIdSchema.optional(),
+  explore_run_id: exploreRunIdSchema.nullable().optional(),
+  live_watch_url: z.url().optional(),
+  next_step: z.string(),
 });
 
 export const genericRecordOutputSchema = z.looseObject({});
