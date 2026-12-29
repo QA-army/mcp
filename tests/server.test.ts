@@ -965,6 +965,84 @@ describe("QA.army MCP Run parity", () => {
       test_id: tstId,
     });
   });
+
+  it("upserts same-name draft Tests via upsert_by_name or 409 quota recovery instead of burning Free slots", async () => {
+    const prjId = `prj_${"7".repeat(32)}`;
+    const existingTestId = `tst_${"8".repeat(32)}`;
+    let putCalls = 0;
+    const request = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith(`/v1/projects/${prjId}/tests`) && (!init?.method || init.method === "GET")) {
+        return new Response(
+          JSON.stringify({
+            tests: [{ id: existingTestId, name: "Upload sample.pdf document", version: 3 }],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith(`/v1/projects/${prjId}/tests`) && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({ code: "plan_upgrade_required", message: "Free plan allows 10 saved Tests." }),
+          { status: 409 },
+        );
+      }
+      if (url.endsWith(`/v1/tests/${existingTestId}`) && init?.method === "PUT") {
+        putCalls += 1;
+        return new Response(JSON.stringify({ test: { id: existingTestId, version: 4 } }), { status: 200 });
+      }
+      return new Response("{}", { status: 404 });
+    });
+
+    const server = createVenkatMcpServer({ baseUrl: "https://api.qa.army", accessToken: "token", request });
+    const client = new Client({ name: "upsert-test", version: "1" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await server.connect(b);
+    await client.connect(a);
+    open.push(client, server);
+
+    const upserted = await client.callTool({
+      name: "tests.create",
+      arguments: {
+        project_id: prjId,
+        upsert_by_name: true,
+        name: "Upload sample.pdf document",
+        enabled: true,
+        allow_web_search: false,
+        deep_thinking: false,
+        steps: [{ type: "files", instruction: "Upload sample.pdf to document dropzone", enabled: true }],
+      },
+    });
+    expect(upserted.isError).not.toBe(true);
+    expect(putCalls).toBe(1);
+
+    const recoveredOn409 = await client.callTool({
+      name: "tests.create",
+      arguments: {
+        project_id: prjId,
+        name: "Upload sample.pdf document",
+        enabled: true,
+        allow_web_search: false,
+        deep_thinking: false,
+        steps: [{ type: "files", instruction: "Upload sample.pdf to document dropzone", enabled: true }],
+      },
+    });
+    expect(recoveredOn409.isError).not.toBe(true);
+    expect(putCalls).toBe(2);
+
+    const distinct409 = await client.callTool({
+      name: "tests.create",
+      arguments: {
+        project_id: prjId,
+        name: "Brand new 11th Test",
+        enabled: true,
+        allow_web_search: false,
+        deep_thinking: false,
+        steps: [{ type: "assert", instruction: "Dashboard visible", enabled: true }],
+      },
+    });
+    expect(distinct409.isError).toBe(true);
+    expect(JSON.stringify(distinct409)).toContain("tests.update");
+  });
 });
 
 function response(status = "READY", statusCode = 201) {
