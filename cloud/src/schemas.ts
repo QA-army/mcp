@@ -1,13 +1,37 @@
 import * as z from "zod";
 
-export const workspaceIdSchema = z.string().regex(/^wsp_[a-f0-9]{32}$/, "Expected wsp_<32 hex> Workspace ID");
-export const projectIdSchema = z.string().regex(/^prj_[a-f0-9]{32}$/, "Expected prj_<32 hex> Project ID");
-export const groupIdSchema = z.string().regex(/^tgr_[a-f0-9]{32}$/, "Expected tgr_<32 hex> Test Group ID");
-export const testIdSchema = z.string().regex(/^tst_[a-f0-9]{32}$/, "Expected tst_<32 hex> Test ID");
-export const runIdSchema = z.string().regex(/^run_[a-f0-9]{32}$/, "Expected run_<32 hex> Run ID");
-export const verificationIdSchema = z.string().regex(/^prv_[a-f0-9]{32}$/, "Expected prv_<32 hex> PR verification ID");
-export const personaIdSchema = z.string().regex(/^per_[a-f0-9]{32}$/, "Expected per_<32 hex> Persona ID");
-export const accountIdSchema = z.string().regex(/^tac_[a-f0-9]{32}$/, "Expected tac_<32 hex> Test Account ID");
+export const workspaceIdSchema = z
+  .string()
+  .regex(/^wsp_[a-f0-9]{32}$/, "Expected wsp_<32 hex> Workspace ID")
+  .describe("Authorized Workspace ID (wsp_<32 hex>).");
+export const projectIdSchema = z
+  .string()
+  .regex(/^prj_[a-f0-9]{32}$/, "Expected prj_<32 hex> Project ID")
+  .describe("Authorized Project ID (prj_<32 hex>).");
+export const groupIdSchema = z
+  .string()
+  .regex(/^tgr_[a-f0-9]{32}$/, "Expected tgr_<32 hex> Test Group ID")
+  .describe("Test Group ID (tgr_<32 hex>).");
+export const testIdSchema = z
+  .string()
+  .regex(/^tst_[a-f0-9]{32}$/, "Expected tst_<32 hex> Test ID")
+  .describe("Authorized Test ID (tst_<32 hex>).");
+export const runIdSchema = z
+  .string()
+  .regex(/^run_[a-f0-9]{32}$/, "Expected run_<32 hex> Run ID")
+  .describe("Authorized Run ID (run_<32 hex>).");
+export const verificationIdSchema = z
+  .string()
+  .regex(/^prv_[a-f0-9]{32}$/, "Expected prv_<32 hex> PR verification ID")
+  .describe("Authorized PR verification ID (prv_<32 hex>).");
+export const personaIdSchema = z
+  .string()
+  .regex(/^per_[a-f0-9]{32}$/, "Expected per_<32 hex> Persona ID")
+  .describe("Project Persona ID (per_<32 hex>).");
+export const accountIdSchema = z
+  .string()
+  .regex(/^tac_[a-f0-9]{32}$/, "Expected tac_<32 hex> Test Account ID")
+  .describe("Test Account ID (tac_<32 hex>).");
 
 export const requestKeySchema = z
   .string()
@@ -18,8 +42,14 @@ export const executionPlatformSchema = z
   .enum(["web", "ios", "android", "desktop", "mac"])
   .describe("Execution platform accepted on every plan: web, ios, android, desktop, or mac. web runs today. ios, android, desktop, and mac return HTTP 503 dependency_unavailable (platform runner not yet available) and are not queued. That error is passed through.");
 
-export const screenGraphIdSchema = z.string().regex(/^sgr_[a-f0-9]{32}$/, "Expected sgr_<32 hex> screen graph id");
-export const screenIdSchema = z.string().regex(/^scr_[a-f0-9]{32}$/, "Expected scr_<32 hex> screen id");
+export const screenGraphIdSchema = z
+  .string()
+  .regex(/^sgr_[a-f0-9]{32}$/, "Expected sgr_<32 hex> screen graph id")
+  .describe("Screen graph ID (sgr_<32 hex>).");
+export const screenIdSchema = z
+  .string()
+  .regex(/^scr_[a-f0-9]{32}$/, "Expected scr_<32 hex> screen id")
+  .describe("Screen ID (scr_<32 hex>).");
 const edgeIdSchema = z.string().regex(/^edg_[a-f0-9]{32}$/);
 const journeyIdSchema = z.string().regex(/^jny_[a-f0-9]{32}$/);
 
@@ -177,33 +207,53 @@ export const workspaceCreateInputSchema = z.strictObject({
   request_key: requestKeySchema.optional(),
 });
 
+const projectNameSchema = z
+  .string()
+  .min(1)
+  .max(100)
+  .describe("Project display name (1-100 characters, for example 'Acme Web App' or 'Acme Shop Mobile').");
+const projectDescriptionSchema = z
+  .string()
+  .max(1000)
+  .nullable()
+  .optional()
+  .describe("Optional summary of the product surface under test (up to 1000 characters).");
+
 export const projectCreateInputSchema = z.discriminatedUnion("type", [
   z.strictObject({
     workspace_id: workspaceIdSchema,
-    name: z.string().min(1).max(100),
-    description: z.string().max(1000).nullable().optional(),
-    type: z.literal("web"),
-    target: z.strictObject({ url: z.url() }),
+    name: projectNameSchema,
+    description: projectDescriptionSchema,
+    type: z.literal("web").describe("Project type for a web application surface."),
+    target: z
+      .strictObject({
+        url: z
+          .url()
+          .describe("Base URL of the web application under test (for example, 'https://app.example.com')."),
+      })
+      .describe("Web Project target configuration."),
     request_key: requestKeySchema.optional(),
   }),
   z.strictObject({
     workspace_id: workspaceIdSchema,
-    name: z.string().min(1).max(100),
-    description: z.string().max(1000).nullable().optional(),
-    type: z.literal("mobile"),
-    target: z.strictObject({
-      app_name: z
-        .string()
-        .min(1)
-        .max(100)
-        .describe("Human-readable display name of the mobile app (for example, 'Acme Shop Android' or 'Acme Shop iOS')."),
-      binary_filename: z
-        .string()
-        .max(255)
-        .nullable()
-        .optional()
-        .describe("Optional filename label of the build archive associated with app_name (for example, 'acme-shop-release.apk' or 'AcmeShop.app.zip'). Stored as descriptive Project metadata; upload or register the actual build artifact separately before running a Mobile Test."),
-    }),
+    name: projectNameSchema,
+    description: projectDescriptionSchema,
+    type: z.literal("mobile").describe("Project type for an Android or iOS mobile application surface."),
+    target: z
+      .strictObject({
+        app_name: z
+          .string()
+          .min(1)
+          .max(100)
+          .describe("Human-readable display name of the mobile app (for example, 'Acme Shop Android' or 'Acme Shop iOS')."),
+        binary_filename: z
+          .string()
+          .max(255)
+          .nullable()
+          .optional()
+          .describe("Optional filename label of the build archive associated with app_name (for example, 'acme-shop-release.apk' or 'AcmeShop.app.zip'). Stored as descriptive Project metadata; upload or register the actual build artifact separately before running a Mobile Test."),
+      })
+      .describe("Mobile Project target metadata."),
     request_key: requestKeySchema.optional(),
   }),
 ]);
@@ -257,13 +307,13 @@ export const testStepSchema = z.discriminatedUnion("type", [
   z.strictObject({
     ...stepFields,
     type: z.literal("act").describe("Interactive browser or device action executed against the target URL (may submit forms or mutate target state)."),
-    account_id: z.null().optional(),
+    account_id: z.null().optional().describe("Must be omitted or null for non-credentialed steps."),
     verification: verificationSchema.optional().describe("Optional post-action verification expectation and deterministic checks."),
   }),
   z.strictObject({
     ...stepFields,
     type: z.enum(["assert", "files", "screenshot", "microphone"]).describe("Non-navigation check, file upload, screenshot capture, or microphone prompt step."),
-    account_id: z.null().optional(),
+    account_id: z.null().optional().describe("Must be omitted or null for non-credentialed steps."),
   }),
   z.strictObject({
     ...protectedStepFields,
@@ -272,12 +322,14 @@ export const testStepSchema = z.discriminatedUnion("type", [
   z.strictObject({
     ...protectedStepFields,
     type: z.literal("signup").describe("Account signup test step targeting the configured signup URL using the assigned Test Account (tac_<32 hex>)."),
-    onboarding: z.strictObject({
-      url: httpsUrl.describe("HTTPS signup URL on the target application."),
-      email_label: labelSchema.describe("Accessible label of the email input field."),
-      password_label: labelSchema.describe("Accessible label of the password input field."),
-      submit_label: labelSchema.describe("Accessible label of the signup submit button."),
-    }),
+    onboarding: z
+      .strictObject({
+        url: httpsUrl.describe("HTTPS signup URL on the target application."),
+        email_label: labelSchema.describe("Accessible label of the email input field."),
+        password_label: labelSchema.describe("Accessible label of the password input field."),
+        submit_label: labelSchema.describe("Accessible label of the signup submit button."),
+      })
+      .describe("Signup page URL and accessible form control labels for a signup step."),
   }),
 ]);
 
@@ -301,8 +353,8 @@ export const testsCreateInputSchema = z.strictObject({
     .describe("Optional geographic runner region override (for example, 'us-west-2' or 'eu-west-1'). Omit or pass null to use the Project's default region."),
   viewport: z
     .strictObject({
-      width: z.number().int().min(320).max(3840),
-      height: z.number().int().min(320).max(2160),
+      width: z.number().int().min(320).max(3840).describe("Viewport width in pixels (320-3840)."),
+      height: z.number().int().min(320).max(2160).describe("Viewport height in pixels (320-2160)."),
     })
     .nullable()
     .optional()
@@ -318,8 +370,13 @@ export const testsCreateInputSchema = z.strictObject({
   ),
   native_target: z
     .strictObject({
-      build_id: z.string().regex(/^nbd_[a-f0-9]{32}$/),
-      profile_id: z.enum(["android-pixel9pro-15", "ios-iphone16pro-18.2", "desktop-linux-1440x900", "desktop-macos-arm64"]),
+      build_id: z
+        .string()
+        .regex(/^nbd_[a-f0-9]{32}$/)
+        .describe("Registered native build ID (nbd_<32 hex>)."),
+      profile_id: z
+        .enum(["android-pixel9pro-15", "ios-iphone16pro-18.2", "desktop-linux-1440x900", "desktop-macos-arm64"])
+        .describe("Target native device or desktop runner profile ID."),
     })
     .nullable()
     .optional()
