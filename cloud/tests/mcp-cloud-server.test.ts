@@ -252,7 +252,9 @@ describe("QA.army Cloud MCP Server", () => {
       "tests_list",
       "tests_get",
       "tests_create",
+      "tests_delete",
       "tests_run",
+      "test_url",
       "screen_graph_crawl",
       "screen_graph_get",
       "screen_graph_get_screen",
@@ -311,9 +313,11 @@ describe("QA.army Cloud MCP Server", () => {
     expect(testsCreateJson).toContain("disposable signup/fixture resources");
     expect(testsCreateJson).toContain("geographic runner region override");
     expect(testsCreateJson).toContain("deterministic post-step checks");
-    expect(testsCreateJson).not.toContain("verify_otp");
-    expect(testsCreateJson).not.toContain("verify_link");
-    expect(testsCreateJson).not.toContain("mail_profile");
+    expect(testsCreateJson).toContain("verify_otp");
+    expect(testsCreateJson).toContain("verify_link");
+    expect(testsCreateJson).toContain("mail_profile");
+    expect(testsCreateJson).toContain("midscene");
+    expect(testsCreateJson).not.toContain("microphone");
 
     const testsRunTool = tools.find((t) => t.name === "tests_run");
     expect(testsRunTool?.description).toContain("tests_get");
@@ -1007,6 +1011,361 @@ describe("QA.army Cloud MCP Server", () => {
       dynamic_status: "RUNNING",
       verdict: "RUNNING",
       total_runs: 2,
+    });
+  });
+
+  it("supports tests_delete with If-Match and surfaces remediation on tests_create 409 plan_upgrade_required", async () => {
+    const apiFetch = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith(`/v1/tests/${TEST_ID}`) && (!init?.method || init.method === "GET")) {
+        return new Response(JSON.stringify({ test: { id: TEST_ID, version: 4 } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.endsWith(`/v1/tests/${TEST_ID}`) && init?.method === "DELETE") {
+        return new Response(null, { status: 204 });
+      }
+      if (url.endsWith(`/v1/projects/${PROJECT_ID}/tests`) && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            code: "plan_upgrade_required",
+            message: "The Free plan allows 10 saved Tests in total.",
+          }),
+          { status: 409, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("{}", { status: 404 });
+    });
+
+    const token = "workos_oauth_bearer_token_delete";
+    const { server } = createQaArmyCloudServer({
+      apiBaseUrl: "https://api.qa.army",
+      oauth: createMockWorkOSOAuth(token),
+      fetch: apiFetch,
+    });
+    primeTestViews(server);
+    servers.push(server);
+
+    const createLimitRes = await server.fetch(
+      mcpRequest(
+        {
+          jsonrpc: "2.0",
+          id: 80,
+          method: "tools/call",
+          params: {
+            name: "tests_create",
+            arguments: {
+              project_id: PROJECT_ID,
+              name: "Test 11",
+              enabled: true,
+              steps: [{ type: "act", instruction: "Open /", enabled: true }],
+            },
+          },
+        },
+        token,
+      ),
+    );
+    const createLimitRpc = await parseMcpResponse(createLimitRes);
+    const createLimitResult = createLimitRpc.result as { isError?: boolean; content: Array<{ text: string }> };
+    expect(createLimitResult.isError).toBe(true);
+    expect(createLimitResult.content[0]?.text).toContain("plan_upgrade_required");
+    expect(createLimitResult.content[0]?.text).toContain("tests_delete");
+
+    const delRes = await server.fetch(
+      mcpRequest(
+        {
+          jsonrpc: "2.0",
+          id: 81,
+          method: "tools/call",
+          params: { name: "tests_delete", arguments: { test_id: TEST_ID } },
+        },
+        token,
+      ),
+    );
+    const delRpc = await parseMcpResponse(delRes);
+    const delResult = delRpc.result as { isError?: boolean; structuredContent: Record<string, unknown> };
+    expect(delResult.isError).not.toBe(true);
+    expect(delResult.structuredContent).toEqual({
+      deleted: true,
+      test_id: TEST_ID,
+      version: 4,
+    });
+    expect(apiFetch.mock.calls[2]?.[1]?.method).toBe("DELETE");
+    expect(apiFetch.mock.calls[2]?.[1]?.headers).toMatchObject({ "if-match": "4" });
+  });
+
+  it("test_url auto-creates Workspace & Project, polls onboarding generation cleanly without timeout or exp_* receipt errors, and runs READY or existing Tests", async () => {
+    const generationId = `tgn_${"7".repeat(32)}`;
+    const exploreRunId = `exp_${"8".repeat(32)}`;
+    let scenario: "in_progress_gen" | "ready_gen" | "existing_test" | "internal_403_fallback" = "in_progress_gen";
+    let genPolls = 0;
+
+    const apiFetch = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/v1/workspaces") && (!init?.method || init.method === "GET")) {
+        return new Response(
+          JSON.stringify({
+            workspaces: scenario === "in_progress_gen" ? [] : [{ id: WORKSPACE_ID, slug: "acme", name: "Acme" }],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/v1/workspaces") && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({ workspace: { id: WORKSPACE_ID, slug: "acme-123456", name: "Acme QA" } }),
+          { status: 201, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.endsWith(`/v1/workspaces/${WORKSPACE_ID}/projects`) && (!init?.method || init.method === "GET")) {
+        return new Response(
+          JSON.stringify({
+            projects:
+              scenario === "in_progress_gen"
+                ? []
+                : [{ id: PROJECT_ID, workspace_id: WORKSPACE_ID, type: "web", target_label: "https://example.test", archived_at: null }],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.endsWith(`/v1/workspaces/${WORKSPACE_ID}/projects`) && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            project: {
+              id: PROJECT_ID,
+              workspace_id: WORKSPACE_ID,
+              type: "web",
+              target_label: "https://example.test/",
+              project_dashboard_url: `https://app.qa.army/dashboard/acme-123456/projects/${PROJECT_ID}/tests`,
+            },
+          }),
+          { status: 201, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.endsWith(`/v1/projects/${PROJECT_ID}/tests`) && (!init?.method || init.method === "GET")) {
+        return new Response(
+          JSON.stringify({
+            tests: scenario === "existing_test" ? [{ id: TEST_ID, enabled: true, platform: "web" }] : [],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.endsWith(`/v1/projects/${PROJECT_ID}/tests`) && init?.method === "POST") {
+        return new Response(JSON.stringify({ test: { id: TEST_ID, version: 1 } }), {
+          status: 201,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.endsWith(`/v1/projects/${PROJECT_ID}/test-generations`) && init?.method === "POST") {
+        if (scenario === "internal_403_fallback") {
+          return new Response(
+            JSON.stringify({ code: "internal_operation", title: "AI Test generation is internal to the QA.army UI." }),
+            { status: 403, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            test_generation: {
+              id: generationId,
+              project_id: PROJECT_ID,
+              status: "DISCOVERING",
+              explore_run_id: exploreRunId,
+              recon_summary: { route_count: 4, host: "example.test" },
+            },
+          }),
+          { status: 202, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.endsWith(`/v1/test-generations/${generationId}`)) {
+        genPolls += 1;
+        return new Response(
+          JSON.stringify({
+            test_generation:
+              scenario === "ready_gen"
+                ? {
+                    id: generationId,
+                    project_id: PROJECT_ID,
+                    status: "READY",
+                    test_id: TEST_ID,
+                    explore_run_id: exploreRunId,
+                    recon_summary: { route_count: 4, host: "example.test" },
+                  }
+                : {
+                    id: generationId,
+                    project_id: PROJECT_ID,
+                    status: "DISCOVERING",
+                    explore_run_id: exploreRunId,
+                    recon_summary: { route_count: 4, host: "example.test" },
+                  },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/v1/runs") && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            run: {
+              id: RUN_ID,
+              status: "READY",
+              workspace_id: WORKSPACE_ID,
+              project_id: PROJECT_ID,
+              test_group_id: null,
+              test_id: TEST_ID,
+              run_url: `https://app.qa.army/dashboard/acme/projects/${PROJECT_ID}/tests/${TEST_ID}/runs/${RUN_ID}`,
+              context_schema_version: 5,
+              context_hash: `sha256:${"a".repeat(64)}`,
+              resolved_at: "2026-12-07T00:00:00.000Z",
+              completed_at: null,
+              cancellation_requested_at: null,
+              outcome_summary: null,
+            },
+          }),
+          { status: 201, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.endsWith(`/v1/runs/${RUN_ID}/start`) && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            run: {
+              id: RUN_ID,
+              status: "PASSED",
+              workspace_id: WORKSPACE_ID,
+              project_id: PROJECT_ID,
+              test_group_id: null,
+              test_id: TEST_ID,
+              run_url: `https://app.qa.army/dashboard/acme/projects/${PROJECT_ID}/tests/${TEST_ID}/runs/${RUN_ID}`,
+              context_schema_version: 5,
+              context_hash: `sha256:${"a".repeat(64)}`,
+              resolved_at: "2026-12-07T00:00:00.000Z",
+              completed_at: "2026-12-07T00:00:04.000Z",
+              cancellation_requested_at: null,
+              outcome_summary: "Passed.",
+            },
+          }),
+          { status: 202, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("{}", { status: 404 });
+    });
+
+    const token = "workos_oauth_bearer_token_test_url";
+    const { server } = createQaArmyCloudServer({
+      apiBaseUrl: "https://api.qa.army",
+      oauth: createMockWorkOSOAuth(token),
+      fetch: apiFetch,
+      pollIntervalMs: 1,
+    });
+    primeTestViews(server);
+    servers.push(server);
+
+    const initRes = await server.fetch(
+      mcpRequest(
+        {
+          jsonrpc: "2.0",
+          id: 90,
+          method: "initialize",
+          params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1.0.0" } },
+        },
+        token,
+      ),
+    );
+    const initRpc = await parseMcpResponse(initRes);
+    expect((initRpc.result as { instructions?: string }).instructions).toContain("test_url");
+
+    // 1) Brand-new user & URL: auto-creates Workspace + Project, returns non-error progress JSON for exp_* generation
+    const progressRes = await server.fetch(
+      mcpRequest(
+        {
+          jsonrpc: "2.0",
+          id: 91,
+          method: "tools/call",
+          params: { name: "test_url", arguments: { url: "https://example.test", wait_ms: 5, request_key: "url-key-0001" } },
+        },
+        token,
+      ),
+    );
+    const progressRpc = await parseMcpResponse(progressRes);
+    const progressResult = progressRpc.result as { isError?: boolean; structuredContent: Record<string, unknown> };
+    expect(progressResult.isError).not.toBe(true);
+    expect(progressResult.structuredContent).toMatchObject({
+      mode: "onboarding_generation",
+      status: "DISCOVERING",
+      workspace_id: WORKSPACE_ID,
+      project_id: PROJECT_ID,
+      generation_id: generationId,
+      explore_run_id: exploreRunId,
+      recon_summary: { route_count: 4, host: "example.test" },
+      live_watch_url: `https://app.qa.army/dashboard/acme-123456/projects/${PROJECT_ID}/preparations/${generationId}`,
+      next_step: expect.stringContaining("live_watch_url"),
+    });
+    expect(genPolls).toBeGreaterThan(0);
+
+    // 2) Generation reaches READY within wait_ms: starts generated Test and returns Run receipt
+    scenario = "ready_gen";
+    const readyRes = await server.fetch(
+      mcpRequest(
+        {
+          jsonrpc: "2.0",
+          id: 92,
+          method: "tools/call",
+          params: { name: "test_url", arguments: { url: "https://example.test", prompt: "Verify checkout", wait_ms: 20 } },
+        },
+        token,
+      ),
+    );
+    const readyRpc = await parseMcpResponse(readyRes);
+    const readyResult = readyRpc.result as { isError?: boolean; structuredContent: Record<string, unknown> };
+    expect(readyResult.isError).not.toBe(true);
+    expect(readyResult.structuredContent).toMatchObject({
+      mode: "generated_test_run",
+      status: "PASSED",
+      test_id: TEST_ID,
+      run_id: RUN_ID,
+      generation_id: generationId,
+    });
+
+    // 3) Existing runnable Test & no custom prompt: runs directly
+    scenario = "existing_test";
+    const existingRes = await server.fetch(
+      mcpRequest(
+        {
+          jsonrpc: "2.0",
+          id: 93,
+          method: "tools/call",
+          params: { name: "test_url", arguments: { url: "https://example.test", wait_ms: 20 } },
+        },
+        token,
+      ),
+    );
+    const existingRpc = await parseMcpResponse(existingRes);
+    expect((existingRpc.result as { structuredContent: Record<string, unknown> }).structuredContent).toMatchObject({
+      mode: "existing_test_run",
+      status: "PASSED",
+      test_id: TEST_ID,
+      run_id: RUN_ID,
+    });
+
+    // 4) Backend 403 internal_operation fallback: creates starter Test + runs it cleanly
+    scenario = "internal_403_fallback";
+    const fallbackRes = await server.fetch(
+      mcpRequest(
+        {
+          jsonrpc: "2.0",
+          id: 94,
+          method: "tools/call",
+          params: { name: "test_url", arguments: { url: "https://example.test", prompt: "Verify hero", wait_ms: 20 } },
+        },
+        token,
+      ),
+    );
+    const fallbackRpc = await parseMcpResponse(fallbackRes);
+    const fallbackResult = fallbackRpc.result as { isError?: boolean; structuredContent: Record<string, unknown> };
+    expect(fallbackResult.isError).not.toBe(true);
+    expect(fallbackResult.structuredContent).toMatchObject({
+      mode: "starter_test_run",
+      status: "PASSED",
+      test_id: TEST_ID,
+      run_id: RUN_ID,
     });
   });
 });

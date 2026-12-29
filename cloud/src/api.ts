@@ -1,11 +1,16 @@
+import { createHash } from "node:crypto";
 import {
   evidenceItemSchema,
+  exploreRunIdSchema,
   freeTierStatusOutputSchema,
   projectIdSchema,
   prVerificationOutputSchema,
   runIdSchema,
   runReceiptSchema,
+  testGenerationIdSchema,
   testIdSchema,
+  testUrlOutputSchema,
+  workspaceIdSchema,
 } from "./schemas.js";
 import {
   projectStepOutcomes,
@@ -81,6 +86,53 @@ export interface ApiRequestOptions {
 }
 
 const RUN_EVENTS_PAGE_LIMIT = 500;
+export const DEFAULT_TEST_URL_WAIT_MS = 25_000;
+export const MAX_TEST_URL_WAIT_MS = 45_000;
+const DEFAULT_TEST_URL_POLL_MS = 2_000;
+const TERMINAL_RUN_STATUSES = new Set(["PASSED", "FAILED", "ERROR", "CANCELLED"]);
+const ACTIVE_GENERATION_STATUSES = new Set(["QUEUED", "DISCOVERING", "PLANNING", "VALIDATING"]);
+
+export type TestUrlOutput = z.infer<typeof testUrlOutputSchema>;
+
+export interface DeleteTestResult extends Record<string, unknown> {
+  readonly deleted: true;
+  readonly test_id: string;
+  readonly version: number;
+}
+
+export interface TestUrlInput {
+  readonly url: string;
+  readonly prompt?: string | undefined;
+  readonly workspace_id?: string | undefined;
+  readonly project_id?: string | undefined;
+  readonly wait_ms?: number | undefined;
+  readonly request_key?: string | undefined;
+}
+
+export interface TestUrlOptions {
+  readonly pollIntervalMs?: number;
+}
+
+export function deriveStartRunIdempotencyKey(runId: string, requestKey?: string): string {
+  if (!requestKey) {
+    return `start:${runId}`;
+  }
+  const candidate = `${requestKey}:start`;
+  if (candidate.length <= 128) {
+    return candidate;
+  }
+  const digest = createHash("sha256").update(requestKey).digest("hex").slice(0, 64);
+  return `start:${digest}`;
+}
+
+function deriveSubIdempotencyKey(requestKey: string, suffix: string): string {
+  const candidate = `${requestKey}:${suffix}`;
+  if (candidate.length <= 128) {
+    return candidate;
+  }
+  const digest = createHash("sha256").update(requestKey).digest("hex").slice(0, 64);
+  return `${suffix}:${digest}`;
+}
 const MAX_RUN_EVENT_PAGES = 20;
 const RUN_EVENTS_CONCURRENCY = 8;
 
@@ -343,6 +395,419 @@ export class QaArmyApiClient {
   async getFreeTierStatus(accessToken: string, workspaceId: string): Promise<FreeTierStatus> {
     const dashboard = await this.operation(accessToken, `/v1/workspaces/${encodeURIComponent(workspaceId)}`);
     return normalizeFreeTierStatus(workspaceId, dashboard);
+  }
+
+  async deleteTest(accessToken: string, testId: string): Promise<DeleteTestResult> {
+    const payload = await this.operation(accessToken, `/v1/tests/${encodeURIComponent(testId)}`);
+    const testRecord = asRecord(payload.test, "QA.army returned an invalid Test record");
+    const version = testRecord.version;
+    if (typeof version !== "number" || !Number.isInteger(version) || version < 1) {
+      throw new Error("QA.army returned an invalid Test version");
+    }
+    await this.operation(accessToken, `/v1/tests/${encodeURIComponent(testId)}`, {
+      method: "DELETE",
+      version,
+    });
+    return {
+      deleted: true,
+      test_id: testId,
+      version,
+    };
+  }
+
+  async testUrl(
+    accessToken: string,
+    input: TestUrlInput,
+    options: TestUrlOptions = {},
+  ): Promise<TestUrlOutput> {
+    const targetUrl = normalizeTargetUrl(input.url);
+    const prompt = input.prompt?.trim() ? input.prompt.trim() : undefined;
+    const waitMs = Math.min(
+      MAX_TEST_URL_WAIT_MS,
+      Math.max(0, input.wait_ms ?? DEFAULT_TEST_URL_WAIT_MS),
+    );
+    const pollIntervalMs = Math.max(1, options.pollIntervalMs ?? DEFAULT_TEST_URL_POLL_MS);
+    const deadline = Date.now() + waitMs;
+
+    const wsKey = input.request_key ? deriveSubIdempotencyKey(input.request_key, "ws") : undefined;
+    const prjKey = input.request_key ? deriveSubIdempotencyKey(input.request_key, "prj") : undefined;
+    const runKey = input.request_key ? deriveSubIdempotencyKey(input.request_key, "run") : undefined;
+    const genKey = input.request_key ? deriveSubIdempotencyKey(input.request_key, "gen") : undefined;
+
+    const workspace = await this.resolveOrCreateWorkspace(
+      accessToken,
+      targetUrl,
+      input.workspace_id,
+      wsKey,
+    );
+    const project = await this.resolveOrCreateWebProject(
+      accessToken,
+      workspace.id,
+      targetUrl,
+      input.project_id,
+      prjKey,
+    );
+    const workspaceSlug = workspace.slug ?? extractWorkspaceSlugFromDashboardUrl(project.dashboardUrl);
+
+    if (!prompt) {
+      const existingTest = await this.findExistingRunnableWebTest(accessToken, project.id);
+      if (existingTest) {
+        const run = await this.startAndPollRun(
+          accessToken,
+          existingTest.id,
+          deadline,
+          pollIntervalMs,
+          runKey,
+        );
+        return testUrlOutputSchema.parse({
+          mode: "existing_test_run",
+          status: run.status,
+          workspace_id: project.workspaceId,
+          project_id: project.id,
+          test_id: existingTest.id,
+          run_id: run.id,
+          run_url: run.run_url,
+          run,
+          next_step: TERMINAL_RUN_STATUSES.has(run.status)
+            ? "Review the Run verdict and step outcomes above, or call runs_evidence for artifact hashes."
+            : "Run is in progress. Call runs_get with run_id to check progress and the final verdict.",
+        });
+      }
+    }
+
+    let generation: Record<string, unknown>;
+    try {
+      const createdGen = await this.operation(
+        accessToken,
+        `/v1/projects/${encodeURIComponent(project.id)}/test-generations`,
+        {
+          method: "POST",
+          body: { brief: prompt ?? null },
+          ...(genKey ? { idempotencyKey: genKey } : {}),
+        },
+      );
+      generation = asRecord(createdGen.test_generation, "QA.army returned an invalid test generation");
+    } catch (error) {
+      if (error instanceof QaArmyApiError && error.status === 403 && error.code === "internal_operation") {
+        return this.createAndRunStarterTest(accessToken, {
+          workspaceId: project.workspaceId,
+          projectId: project.id,
+          targetUrl,
+          prompt,
+          deadline,
+          pollIntervalMs,
+          requestKey: input.request_key,
+        });
+      }
+      throw error;
+    }
+
+    const genIdParsed = testGenerationIdSchema.safeParse(generation.id);
+    if (!genIdParsed.success) {
+      throw new Error("QA.army returned an invalid test generation ID");
+    }
+    const generationId = genIdParsed.data;
+
+    while (
+      typeof generation.status === "string" &&
+      ACTIVE_GENERATION_STATUSES.has(generation.status) &&
+      Date.now() < deadline
+    ) {
+      const sleepMs = Math.min(pollIntervalMs, Math.max(0, deadline - Date.now()));
+      if (sleepMs <= 0) break;
+      await sleep(sleepMs);
+      const polled = await this.operation(accessToken, `/v1/test-generations/${encodeURIComponent(generationId)}`);
+      generation = asRecord(polled.test_generation, "QA.army returned an invalid test generation");
+    }
+
+    const liveWatchUrl = buildPreparationWatchUrl(workspaceSlug, project.id, generationId);
+    const exploreRunId =
+      typeof generation.explore_run_id === "string" && exploreRunIdSchema.safeParse(generation.explore_run_id).success
+        ? generation.explore_run_id
+        : null;
+    const reconSummary =
+      generation.recon_summary && typeof generation.recon_summary === "object" && !Array.isArray(generation.recon_summary)
+        ? (generation.recon_summary as Record<string, unknown>)
+        : null;
+    const generatedTestId =
+      typeof generation.test_id === "string" && testIdSchema.safeParse(generation.test_id).success
+        ? generation.test_id
+        : null;
+
+    if (generation.status === "FAILED") {
+      const errCode = typeof generation.error_code === "string" ? sanitizeSafeText(generation.error_code, 80) : undefined;
+      throw new QaArmyApiError(
+        422,
+        "test_generation_failed",
+        errCode ? `Onboarding test generation failed (${errCode}).` : "Onboarding test generation failed.",
+      );
+    }
+
+    if (generation.status === "READY" && generatedTestId) {
+      const run = await this.startAndPollRun(
+        accessToken,
+        generatedTestId,
+        deadline,
+        pollIntervalMs,
+        runKey,
+      );
+      return testUrlOutputSchema.parse({
+        mode: "generated_test_run",
+        status: run.status,
+        workspace_id: project.workspaceId,
+        project_id: project.id,
+        generation_id: generationId,
+        ...(exploreRunId ? { explore_run_id: exploreRunId } : {}),
+        test_id: generatedTestId,
+        run_id: run.id,
+        run_url: run.run_url,
+        run,
+        live_watch_url: liveWatchUrl,
+        ...(reconSummary ? { recon_summary: reconSummary } : {}),
+        next_step: TERMINAL_RUN_STATUSES.has(run.status)
+          ? "Review the Run verdict and step outcomes above, or call runs_evidence for artifact hashes."
+          : "Starter Test was generated and its Run is in progress. Call runs_get with run_id for the final verdict.",
+      });
+    }
+
+    return testUrlOutputSchema.parse({
+      mode: "onboarding_generation",
+      status: typeof generation.status === "string" ? generation.status : "QUEUED",
+      workspace_id: project.workspaceId,
+      project_id: project.id,
+      generation_id: generationId,
+      explore_run_id: exploreRunId,
+      ...(generatedTestId ? { test_id: generatedTestId } : {}),
+      recon_summary: reconSummary,
+      live_watch_url: liveWatchUrl,
+      next_step:
+        "Onboarding browser exploration is running. Open live_watch_url to watch live, or call test_url again with the same url and project_id (or tests_list) once generation completes.",
+    });
+  }
+
+  private async resolveOrCreateWorkspace(
+    accessToken: string,
+    targetUrl: URL,
+    workspaceId?: string,
+    idempotencyKey?: string,
+  ): Promise<{ readonly id: string; readonly slug?: string }> {
+    if (workspaceId) {
+      return { id: workspaceId };
+    }
+    const listPayload = await this.operation(accessToken, "/v1/workspaces");
+    const rawWorkspaces = Array.isArray(listPayload.workspaces) ? listPayload.workspaces : [];
+    const active = rawWorkspaces.filter(
+      (item): item is Record<string, unknown> =>
+        Boolean(item) && typeof item === "object" && !Array.isArray(item) && (item as Record<string, unknown>).archived_at == null,
+    );
+    const chosen = active.find((item) => item.starred === true) ?? active[0];
+    if (chosen && typeof chosen.id === "string" && workspaceIdSchema.safeParse(chosen.id).success) {
+      return {
+        id: chosen.id,
+        ...(typeof chosen.slug === "string" && chosen.slug.length > 0 ? { slug: chosen.slug } : {}),
+      };
+    }
+
+    const hostLabel = deriveHostLabel(targetUrl);
+    const slug = deriveWorkspaceSlug(targetUrl);
+    const created = await this.operation(accessToken, "/v1/workspaces", {
+      method: "POST",
+      body: {
+        display_name: "QA.army User",
+        name: `${hostLabel} QA`.slice(0, 80),
+        slug,
+      },
+      ...(idempotencyKey ? { idempotencyKey } : {}),
+    });
+    const ws = asRecord(created.workspace, "QA.army returned an invalid Workspace");
+    const parsedId = workspaceIdSchema.parse(ws.id);
+    return {
+      id: parsedId,
+      ...(typeof ws.slug === "string" && ws.slug.length > 0 ? { slug: ws.slug } : { slug }),
+    };
+  }
+
+  private async resolveOrCreateWebProject(
+    accessToken: string,
+    workspaceId: string,
+    targetUrl: URL,
+    projectId?: string,
+    idempotencyKey?: string,
+  ): Promise<{ readonly id: string; readonly workspaceId: string; readonly dashboardUrl?: string }> {
+    if (projectId) {
+      const payload = await this.operation(accessToken, `/v1/projects/${encodeURIComponent(projectId)}`);
+      const project = asRecord(payload.project, "QA.army returned an invalid Project");
+      const resolvedWorkspaceId =
+        typeof project.workspace_id === "string" && workspaceIdSchema.safeParse(project.workspace_id).success
+          ? project.workspace_id
+          : workspaceId;
+      return {
+        id: projectId,
+        workspaceId: resolvedWorkspaceId,
+        ...(typeof project.project_dashboard_url === "string" ? { dashboardUrl: project.project_dashboard_url } : {}),
+      };
+    }
+
+    const listPayload = await this.operation(accessToken, `/v1/workspaces/${encodeURIComponent(workspaceId)}/projects`);
+    const rawProjects = Array.isArray(listPayload.projects) ? listPayload.projects : [];
+    const activeWebProjects = rawProjects.filter(
+      (item): item is Record<string, unknown> =>
+        Boolean(item) &&
+        typeof item === "object" &&
+        !Array.isArray(item) &&
+        (item as Record<string, unknown>).archived_at == null &&
+        (item as Record<string, unknown>).type === "web",
+    );
+
+    const normalizedTargetHref = normalizeComparableUrl(targetUrl);
+    const exactMatch = activeWebProjects.find((item) => {
+      if (typeof item.target_label !== "string") return false;
+      try {
+        return normalizeComparableUrl(new URL(item.target_label)) === normalizedTargetHref;
+      } catch {
+        return false;
+      }
+    });
+    const originMatch =
+      exactMatch ??
+      activeWebProjects.find((item) => {
+        if (typeof item.target_label !== "string") return false;
+        try {
+          return new URL(item.target_label).origin === targetUrl.origin;
+        } catch {
+          return false;
+        }
+      });
+
+    if (originMatch && typeof originMatch.id === "string" && projectIdSchema.safeParse(originMatch.id).success) {
+      return {
+        id: originMatch.id,
+        workspaceId,
+        ...(typeof originMatch.project_dashboard_url === "string"
+          ? { dashboardUrl: originMatch.project_dashboard_url }
+          : {}),
+      };
+    }
+
+    const created = await this.operation(accessToken, `/v1/workspaces/${encodeURIComponent(workspaceId)}/projects`, {
+      method: "POST",
+      body: {
+        name: deriveProjectName(targetUrl),
+        type: "web",
+        target: { url: targetUrl.toString() },
+      },
+      ...(idempotencyKey ? { idempotencyKey } : {}),
+    });
+    const project = asRecord(created.project, "QA.army returned an invalid Project");
+    const parsedId = projectIdSchema.parse(project.id);
+    return {
+      id: parsedId,
+      workspaceId,
+      ...(typeof project.project_dashboard_url === "string" ? { dashboardUrl: project.project_dashboard_url } : {}),
+    };
+  }
+
+  private async findExistingRunnableWebTest(
+    accessToken: string,
+    projectId: string,
+  ): Promise<{ readonly id: string } | undefined> {
+    const payload = await this.operation(accessToken, `/v1/projects/${encodeURIComponent(projectId)}/tests`);
+    const rawTests = Array.isArray(payload.tests) ? payload.tests : [];
+    for (const item of rawTests) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const record = item as Record<string, unknown>;
+      if (record.enabled !== true) continue;
+      if (record.native_target != null) continue;
+      if (typeof record.platform === "string" && record.platform !== "web") continue;
+      if (typeof record.id === "string" && testIdSchema.safeParse(record.id).success) {
+        return { id: record.id };
+      }
+    }
+    return undefined;
+  }
+
+  private async createAndRunStarterTest(
+    accessToken: string,
+    params: {
+      readonly workspaceId: string;
+      readonly projectId: string;
+      readonly targetUrl: URL;
+      readonly prompt: string | undefined;
+      readonly deadline: number;
+      readonly pollIntervalMs: number;
+      readonly requestKey: string | undefined;
+    },
+  ): Promise<TestUrlOutput> {
+    const testName = params.prompt
+      ? params.prompt.slice(0, 100)
+      : `Verify ${deriveHostLabel(params.targetUrl)}`.slice(0, 100);
+    const assertion = params.prompt
+      ? `Verify ${params.prompt}`.slice(0, 1000)
+      : `Verify ${params.targetUrl.hostname} loads primary visible content without errors`;
+    const testKey = params.requestKey ? deriveSubIdempotencyKey(params.requestKey, "tst") : undefined;
+    const runKey = params.requestKey ? deriveSubIdempotencyKey(params.requestKey, "run") : undefined;
+    const createdTestPayload = await this.operation(
+      accessToken,
+      `/v1/projects/${encodeURIComponent(params.projectId)}/tests`,
+      {
+        method: "POST",
+        body: {
+          name: testName,
+          enabled: true,
+          allow_web_search: false,
+          deep_thinking: false,
+          steps: [
+            { type: "act", instruction: `Open ${params.targetUrl.toString()}`, enabled: true },
+            { type: "assert", instruction: assertion, enabled: true },
+          ],
+        },
+        ...(testKey ? { idempotencyKey: testKey } : {}),
+      },
+    );
+    const createdTest = asRecord(createdTestPayload.test, "QA.army returned an invalid Test");
+    const testId = testIdSchema.parse(createdTest.id);
+    const run = await this.startAndPollRun(
+      accessToken,
+      testId,
+      params.deadline,
+      params.pollIntervalMs,
+      runKey,
+    );
+    return testUrlOutputSchema.parse({
+      mode: "starter_test_run",
+      status: run.status,
+      workspace_id: params.workspaceId,
+      project_id: params.projectId,
+      test_id: testId,
+      run_id: run.id,
+      run_url: run.run_url,
+      run,
+      next_step: TERMINAL_RUN_STATUSES.has(run.status)
+        ? "Review the Run verdict and step outcomes above, or call runs_evidence for artifact hashes."
+        : "Starter Test created and Run is in progress. Call runs_get with run_id for the final verdict.",
+    });
+  }
+
+  private async startAndPollRun(
+    accessToken: string,
+    testId: string,
+    deadline: number,
+    pollIntervalMs: number,
+    requestKey?: string,
+  ): Promise<RunReceipt> {
+    const created = await this.createRun(accessToken, testId, requestKey);
+    let current =
+      created.status === "READY"
+        ? await this.startRun(accessToken, created.id, deriveStartRunIdempotencyKey(created.id, requestKey))
+        : created;
+
+    while (!TERMINAL_RUN_STATUSES.has(current.status) && Date.now() < deadline) {
+      const sleepMs = Math.min(pollIntervalMs, Math.max(0, deadline - Date.now()));
+      if (sleepMs <= 0) break;
+      await sleep(sleepMs);
+      current = await this.getRun(accessToken, current.id);
+    }
+    return current;
   }
 
   private async call(
@@ -875,4 +1340,74 @@ function asRecord(value: unknown, message: string): Record<string, unknown> {
 
 function readNonNegInt(value: unknown): number | undefined {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : undefined;
+}
+
+function normalizeTargetUrl(rawUrl: string): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    throw new QaArmyApiError(400, "invalid_url", "Provide a valid http:// or https:// URL.");
+  }
+  if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || parsed.username || parsed.password) {
+    throw new QaArmyApiError(400, "invalid_url", "Provide a valid http:// or https:// URL without embedded credentials.");
+  }
+  return parsed;
+}
+
+function normalizeComparableUrl(url: URL): string {
+  const pathname = url.pathname === "/" ? "" : url.pathname.replace(/\/+$/, "");
+  return `${url.origin}${pathname}${url.search}`;
+}
+
+function deriveHostLabel(url: URL): string {
+  const bare = url.hostname.replace(/^www\./i, "");
+  return bare || "web-app";
+}
+
+function deriveWorkspaceSlug(url: URL): string {
+  const cleaned = deriveHostLabel(url)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .replace(/-{2,}/g, "-");
+  const base = cleaned.length >= 2 ? cleaned.slice(0, 38) : "qa-app";
+  const suffix = globalThis.crypto.randomUUID().replaceAll("-", "").slice(0, 6);
+  const candidate = `${base}-${suffix}`.replace(/-{2,}/g, "-");
+  return candidate.length >= 3 ? candidate.slice(0, 48).replace(/-+$/, "") : `qa-${suffix}`;
+}
+
+function deriveProjectName(url: URL): string {
+  const host = deriveHostLabel(url);
+  const pathPart = url.pathname && url.pathname !== "/" ? ` ${url.pathname}` : "";
+  return `${host}${pathPart}`.slice(0, 100);
+}
+
+function extractWorkspaceSlugFromDashboardUrl(dashboardUrl: string | undefined): string | undefined {
+  if (!dashboardUrl) return undefined;
+  try {
+    const parsed = new URL(dashboardUrl);
+    if (parsed.origin !== APP_ORIGIN) return undefined;
+    const match = /^\/dashboard\/([^/]+)\/projects\//.exec(parsed.pathname);
+    return match?.[1] ? decodeURIComponent(match[1]) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function buildPreparationWatchUrl(
+  workspaceSlug: string | undefined,
+  projectId: string,
+  generationId: string,
+): string {
+  if (workspaceSlug) {
+    return `${APP_ORIGIN}/dashboard/${encodeURIComponent(workspaceSlug)}/projects/${encodeURIComponent(projectId)}/preparations/${encodeURIComponent(generationId)}`;
+  }
+  return `${APP_ORIGIN}/dashboard`;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
 }

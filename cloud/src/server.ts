@@ -16,6 +16,7 @@ export interface QaArmyCloudServerOptions {
   readonly port?: number;
   readonly allowedHosts?: string[];
   readonly allowedOrigins?: string[];
+  readonly pollIntervalMs?: number;
 }
 
 export function createWorkOSOAuthConfig(options: {
@@ -49,7 +50,7 @@ export function createQaArmyCloudServer(options: QaArmyCloudServerOptions = {}) 
     description: "Autonomous E2E QA & PR verification for web and mobile products via QA.army.",
     websiteUrl: "https://www.qa.army",
     instructions:
-      "Use QA.army tools to inspect Workspaces, Projects, Tests, Runs, PR verifications, and production QA signals. For a new user, start with workspaces_list; if none exist, create one with workspaces_create, ask for their web app URL if not yet provided, create a Project with projects_create, save a plain-language Test with tests_create, and run it with tests_run. Never infer Workspace authority or treat missing, error, or historical Runs as merge readiness.",
+      "Use QA.army tools to inspect Workspaces, Projects, Tests, Runs, PR verifications, and production QA signals. For a new user or any URL-first test request, call test_url with their web app URL (and optional prompt) to auto-select or create a Workspace and Web Project, run an existing Test or start onboarding Test generation, and inspect the result. Or manage resources step by step with workspaces_list, workspaces_create, projects_create, tests_create, tests_delete, and tests_run. Never infer Workspace authority or treat missing, error, or historical Runs as merge readiness.",
     basePath: "/mcp",
     publicLandingPage: true,
     ...(options.host !== undefined ? { host: options.host } : {}),
@@ -67,6 +68,10 @@ export function createQaArmyCloudServer(options: QaArmyCloudServerOptions = {}) 
     }),
   );
 
-  const tools = registerQaArmyCloudTools(server, api);
+  const tools = registerQaArmyCloudTools(
+    server,
+    api,
+    options.pollIntervalMs !== undefined ? { pollIntervalMs: options.pollIntervalMs } : undefined,
+  );
   return { server, api, tools };
 }

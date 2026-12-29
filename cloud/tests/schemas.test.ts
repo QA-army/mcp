@@ -3,7 +3,12 @@ import type { WorkOSOAuthUser } from "mcp-use/oauth/workos";
 import { describe, expect, it } from "vitest";
 import * as z from "zod";
 import { QaArmyApiClient } from "../src/api.js";
-import { projectCreateInputSchema } from "../src/schemas.js";
+import {
+  projectCreateInputSchema,
+  testsCreateInputSchema,
+  testsDeleteInputSchema,
+  testUrlInputSchema,
+} from "../src/schemas.js";
 import { registerQaArmyCloudTools } from "../src/tools.js";
 
 type RegisteredTool = {
@@ -96,5 +101,79 @@ describe("cloud tool input schema descriptions", () => {
       .filter((entry) => entry.missing.length > 0);
 
     expect(missingByTool).toEqual([]);
+  });
+
+  it("syncs tests_create step types (act, assert, files, screenshot, login, signup, verify_otp, verify_link) and midscene runtime", () => {
+    const accountId = `tac_${"a".repeat(32)}`;
+    const valid = testsCreateInputSchema.safeParse({
+      project_id: `prj_${"b".repeat(32)}`,
+      name: "Signup and verify",
+      enabled: true,
+      execution_runtime: "midscene",
+      steps: [
+        { type: "act", instruction: "Open /pricing", enabled: true },
+        { type: "assert", instruction: "Verify plan prices", enabled: true },
+        { type: "files", instruction: "Upload sample.csv", enabled: true },
+        { type: "screenshot", instruction: "Capture pricing page", enabled: true },
+        {
+          type: "signup",
+          instruction: "Sign up",
+          enabled: true,
+          account_id: accountId,
+          onboarding: {
+            url: "https://app.example.test/signup",
+            email_label: "Email",
+            password_label: "Password",
+            submit_label: "Sign up",
+          },
+        },
+        {
+          type: "verify_otp",
+          instruction: "Enter verification code",
+          enabled: true,
+          account_id: accountId,
+          onboarding: {
+            url: "https://app.example.test/verify",
+            code_label: "Code",
+            submit_label: "Verify",
+            sender: "no-reply@example.test",
+            subject: "Confirm your account",
+            success_text: "Verified",
+            mail_profile: "VERIFICATION_MARKER_V1",
+          },
+        },
+        {
+          type: "verify_link",
+          instruction: "Open verification link",
+          enabled: true,
+          account_id: accountId,
+          onboarding: {
+            origin: "https://app.example.test",
+            path: "/verify",
+            sender: "no-reply@example.test",
+            subject: "Confirm your email",
+            success_text: "Email confirmed",
+            mail_profile: "VERIFICATION_MARKER_V1",
+          },
+        },
+      ],
+    });
+    expect(valid.success).toBe(true);
+
+    const unsupported = testsCreateInputSchema.safeParse({
+      project_id: `prj_${"b".repeat(32)}`,
+      name: "Mic test",
+      enabled: true,
+      steps: [{ type: "microphone", instruction: "Speak", enabled: true }],
+    });
+    expect(unsupported.success).toBe(false);
+
+    expect(testsDeleteInputSchema.safeParse({ test_id: `tst_${"c".repeat(32)}` }).success).toBe(true);
+    expect(
+      testUrlInputSchema.safeParse({ url: "https://app.example.test", wait_ms: 25_000 }).success,
+    ).toBe(true);
+    expect(
+      testUrlInputSchema.safeParse({ url: "https://app.example.test", wait_ms: 60_000 }).success,
+    ).toBe(false);
   });
 });

@@ -175,7 +175,7 @@ describe("QA.army MCP Run parity", () => {
       "groups.run", "groups.list", "groups.create", "groups.get", "groups.update",
       "tests.list", "tests.create", "tests.get", "tests.update", "tests.archive", "tests.handoff_preview", "tests.handoff_mappings",
       "screen_graph.crawl", "screen_graph.get", "screen_graph.get_screen", "screen_graph.journeys",
-      "runs.list", "runs.create", "runs.get", "runs.start", "runs.watch", "runs.evidence", "runs.cancel",
+      "runs.list", "runs.create", "runs.get", "runs.start", "runs.watch", "runs.evidence", "runs.cancel", "test_url",
       "billing.free_tier_check", "auth.claim_card", "integrations.connect_card",
       "signals.send", "signals.list",
       "bugs.list", "bugs.get", "bugs.triage", "bugs.fix", "bugs.settings",
@@ -894,6 +894,74 @@ describe("QA.army MCP Run parity", () => {
     const filled = await client.callTool({ name: "workspaces.list", arguments: {} });
     expect(filled.isError).not.toBe(true);
     expect(filled.structuredContent).not.toHaveProperty("next_action");
+  });
+
+  it("supports one-shot test_url onboarding over stdio MCP", async () => {
+    const wsId = `wsp_${"2".repeat(32)}`;
+    const prjId = `prj_${"3".repeat(32)}`;
+    const tstId = `tst_${"4".repeat(32)}`;
+    const genId = `tgn_${"5".repeat(32)}`;
+    const expId = `exp_${"6".repeat(32)}`;
+    const request = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/v1/workspaces") && (!init?.method || init.method === "GET")) {
+        return new Response(JSON.stringify({ workspaces: [{ id: wsId, slug: "acme", name: "Acme" }] }), { status: 200 });
+      }
+      if (url.endsWith(`/v1/workspaces/${wsId}/projects`)) {
+        return new Response(
+          JSON.stringify({
+            projects: [{ id: prjId, workspace_id: wsId, type: "web", target_label: "https://example.test", archived_at: null }],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith(`/v1/projects/${prjId}/tests`) && (!init?.method || init.method === "GET")) {
+        return new Response(JSON.stringify({ tests: [] }), { status: 200 });
+      }
+      if (url.endsWith(`/v1/projects/${prjId}/test-generations`) && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            test_generation: {
+              id: genId,
+              project_id: prjId,
+              status: "READY",
+              test_id: tstId,
+              explore_run_id: expId,
+            },
+          }),
+          { status: 202 },
+        );
+      }
+      if (url.endsWith("/v1/runs") && init?.method === "POST") {
+        return response("READY", 201);
+      }
+      if (url.endsWith(`/v1/runs/run_${"1".repeat(32)}/start`) && init?.method === "POST") {
+        return response("PASSED", 202);
+      }
+      return new Response("{}", { status: 404 });
+    });
+
+    const server = createVenkatMcpServer({ baseUrl: "https://api.qa.army", accessToken: "token", request });
+    const client = new Client({ name: "test-url-stdio", version: "1" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await server.connect(b);
+    await client.connect(a);
+    open.push(client, server);
+
+    const res = await client.callTool({
+      name: "test_url",
+      arguments: { url: "https://example.test", wait_ms: 5 },
+    });
+    expect(res.isError).not.toBe(true);
+    expect(res.structuredContent).toMatchObject({
+      mode: "generated_test_run",
+      status: "PASSED",
+      workspace_id: wsId,
+      project_id: prjId,
+      generation_id: genId,
+      explore_run_id: expId,
+      test_id: tstId,
+    });
   });
 });
 
