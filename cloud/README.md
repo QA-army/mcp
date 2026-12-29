@@ -6,7 +6,8 @@ This package lives under `cloud/` and is completely isolated from the root `@qa-
 
 ## Endpoints & Authentication
 
-- **MCP Streamable HTTP endpoint:** `/mcp` (`https://mcp.qa.army/mcp`)
+- **MCP Streamable HTTP endpoint:** `/mcp` (`https://mcp.qa.army/mcp`, including MCP Prompt `setup_qa_army`)
+- **Public canonical setup prompt:** `GET /setup-prompt` (`https://mcp.qa.army/setup-prompt`, supports `?app_url=` and `Accept: text/markdown` or `application/json`)
 - **Health probe:** `GET /health`
 - **OAuth 2.1 Protected Resource Metadata (RFC 9728):** `/.well-known/oauth-protected-resource/mcp`
 - **Authorization Server:** WorkOS AuthKit (`oauthWorkOSProvider` via `mcp-use/oauth/workos`, default subdomain `heavenly-experience-04.authkit.app`)
@@ -16,14 +17,18 @@ Every MCP request forwards only the verified per-request `ctx.auth.accessToken` 
 
 ## Tools & Interactive Views
 
-19 registered tools:
+33 registered tools:
 
 - `workspaces_list`, `workspaces_create`
 - `projects_list`, `projects_create`
-- `tests_list`, `tests_get`, `tests_create`, `tests_run`
+- `tests_list`, `tests_get`, `tests_create`, `tests_delete`, `tests_quarantine`, `tests_run`, `test_url`
 - `screen_graph_crawl`, `screen_graph_get`, `screen_graph_get_screen`, `screen_graph_journeys`
-- `runs_get` (bound to `views/run-verdict/view.tsx`): verdict plus one entry per saved step, joined from the Run's recorded events. A failed step carries its recorded reason. A step with no recorded outcome is `UNKNOWN`, never `PASSED`.
+- `runs_get` (bound to `views/run-verdict/view.tsx`, includes `confirmed_bug` with Priority Intelligence and `run_review_url` on `FAILED` Runs)
 - `runs_evidence`
+- `next_actions_get`, `next_actions_act`, `action_catalog_get`
+- `unblockers_list`, `unblockers_resolve`
+- `memories_brief`, `memories_decide` (`APPROVED`, `BUG`, `REJECTED`, `ARCHIVED`)
+- `bugs_list`, `bugs_get`, `bugs_triage`, `bugs_reprioritize`
 - `prs_list`, `prs_get` (bound to `views/pr-verification/view.tsx`)
 - `signals_send`, `signals_list`
 - `account_free_tier_status` (bound to `views/free-tier-status/view.tsx`)

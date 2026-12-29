@@ -910,6 +910,9 @@ export function parseRunReceipt(value: unknown, steps?: readonly StepOutcome[]):
     ...(typeof run.evidence_count === "number" && Number.isInteger(run.evidence_count)
       ? { evidence_count: run.evidence_count }
       : {}),
+    ...(run.confirmed_bug && typeof run.confirmed_bug === "object" && !Array.isArray(run.confirmed_bug)
+      ? { confirmed_bug: run.confirmed_bug }
+      : {}),
   });
 
   if (!parsed.success) {

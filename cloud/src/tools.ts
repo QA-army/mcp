@@ -3,9 +3,11 @@ import type { WorkOSOAuthUser } from "mcp-use/oauth/workos";
 import * as z from "zod";
 import { deriveStartRunIdempotencyKey, QaArmyApiClient, QaArmyApiError, type TestUrlOptions } from "./api.js";
 import {
+  bugRefSchema,
   executionPlatformSchema,
   freeTierStatusOutputSchema,
   genericRecordOutputSchema,
+  memoryIdSchema,
   prVerificationOutputSchema,
   projectCreateInputSchema,
   projectIdSchema,
@@ -23,6 +25,7 @@ import {
   testsDeleteInputSchema,
   testUrlInputSchema,
   testUrlOutputSchema,
+  unblockerIdSchema,
   verificationIdSchema,
   workspaceCreateInputSchema,
   workspaceIdSchema,
@@ -533,6 +536,378 @@ export function registerQaArmyCloudTools(
     ({ workspace_id }, ctx) => runTool(ctx, (token) => api.getFreeTierStatus(token, workspace_id)),
   );
 
+  const testsQuarantine = server.tool(
+    {
+      name: "tests_quarantine",
+      title: "Quarantine or Restore Flaky Test",
+      description:
+        "Quarantine a flaky saved Test (or clear quarantine when quarantine is false) so it stops failing pull request pipelines while QA.army heals the steps without deleting the Test.",
+      inputSchema: z.strictObject({
+        test_id: testIdSchema,
+        quarantine: z.boolean().describe("Set true to quarantine the saved Test, or false to restore it to active gating."),
+        reason: z
+          .string()
+          .max(500)
+          .nullable()
+          .optional()
+          .describe("Optional human-readable reason for quarantining the Test (up to 500 characters)."),
+      }),
+      outputSchema: genericRecordOutputSchema,
+      annotations: mutateClosedAnnotations,
+    },
+    ({ test_id, quarantine, reason }, ctx) =>
+      runTool(ctx, (token) =>
+        api.operation(token, `/v1/tests/${encodeURIComponent(test_id)}/quarantine`, {
+          method: "POST",
+          body: {
+            quarantine,
+            ...(reason !== undefined ? { reason } : {}),
+          },
+        }),
+      ),
+  );
+
+  const nextActionsGet = server.tool(
+    {
+      name: "next_actions_get",
+      title: "Get Project Next Action & Ranked Items",
+      description:
+        "Read the single #1 recommended Next action (active Run unblocker first, then 100%-confirmed failed bug on the Run page, otherwise top DecisionModel-ranked To-do), top ranked items, Get Started progress, and composer prompts for an authorized Project.",
+      inputSchema: z.strictObject({
+        project_id: projectIdSchema,
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(8)
+          .optional()
+          .describe("Maximum number of ranked action items to return (1-8, default 5)."),
+      }),
+      outputSchema: genericRecordOutputSchema,
+      annotations: readOnlyAnnotations,
+    },
+    ({ project_id, limit }, ctx) =>
+      runTool(ctx, (token) => {
+        const suffix = limit !== undefined ? `?limit=${limit}` : "";
+        return api.operation(token, `/v1/projects/${encodeURIComponent(project_id)}/next-actions${suffix}`);
+      }),
+  );
+
+  const nextActionsAct = server.tool(
+    {
+      name: "next_actions_act",
+      title: "Act on Next Action, Run Unblocker, or To-do",
+      description:
+        "Execute an action on a Run unblocker, confirmed Run bug, proposed Memory confirmation (keep, bug, not_true), flaky Test quarantine, or Product To-do over the canonical underlying record.",
+      inputSchema: z.strictObject({
+        project_id: projectIdSchema,
+        item_id: z
+          .string()
+          .regex(/^[A-Za-z0-9._:-]{3,120}$/)
+          .describe("Target action item identifier (ubl_..., bug_..., mem_..., pir_..., tst_..., or typed setup id)."),
+        action: z
+          .string()
+          .min(1)
+          .max(64)
+          .describe("Action verb offered on the item (for example, 'keep', 'bug', 'not_true', 'confirm', 'quarantine_test', or 'resolve')."),
+        revision: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe("Expected Memory revision when acting on a mem_... proposal."),
+        value_handle: z
+          .string()
+          .min(1)
+          .max(200)
+          .optional()
+          .describe("Opaque transient secret broker handle when resolving an OTP or credential unblocker (never raw secret text)."),
+        severity: z
+          .enum(["P0", "P1", "P2", "P3"])
+          .optional()
+          .describe("Optional bug severity override when confirming or reprioritizing a bug."),
+        reason: z
+          .string()
+          .max(500)
+          .nullable()
+          .optional()
+          .describe("Optional quarantine or triage note (up to 500 characters)."),
+        request_key: requestKeySchema.optional(),
+      }),
+      outputSchema: genericRecordOutputSchema,
+      annotations: mutateClosedAnnotations,
+    },
+    ({ project_id, item_id, request_key, ...body }, ctx) =>
+      runTool(ctx, (token) =>
+        api.operation(
+          token,
+          `/v1/projects/${encodeURIComponent(project_id)}/next-actions/${encodeURIComponent(item_id)}/act`,
+          {
+            method: "POST",
+            body,
+            ...(request_key ? { idempotencyKey: request_key } : {}),
+          },
+        ),
+      ),
+  );
+
+  const actionCatalogGet = server.tool(
+    {
+      name: "action_catalog_get",
+      title: "Get 84-Item Typed Action Catalog",
+      description:
+        "Read the complete 84-item typed user action catalog (24 Run unblockers and 60 Product To-dos across 9 domains) and active action_type_ids for an authorized Project.",
+      inputSchema: z.strictObject({ project_id: projectIdSchema }),
+      outputSchema: genericRecordOutputSchema,
+      annotations: readOnlyAnnotations,
+    },
+    ({ project_id }, ctx) =>
+      runTool(ctx, (token) => api.operation(token, `/v1/projects/${encodeURIComponent(project_id)}/action-catalog`)),
+  );
+
+  const unblockersList = server.tool(
+    {
+      name: "unblockers_list",
+      title: "List Active Run Unblockers",
+      description:
+        "List active Run unblockers (strictly separate from Product To-dos) across blocked Sub-steps, Project Home, and Chat.",
+      inputSchema: z.strictObject({
+        project_id: projectIdSchema,
+        run_id: runIdSchema.optional().describe("Optional Run ID filter to inspect unblockers for one specific Run."),
+        include_resolved: z
+          .boolean()
+          .optional()
+          .describe("When true, includes resolved unblockers alongside active NEEDS_YOU unblockers."),
+      }),
+      outputSchema: genericRecordOutputSchema,
+      annotations: readOnlyAnnotations,
+    },
+    ({ project_id, run_id, include_resolved }, ctx) =>
+      runTool(ctx, (token) => {
+        const qs = new URLSearchParams();
+        if (run_id) qs.set("run_id", run_id);
+        if (include_resolved) qs.set("include_resolved", "true");
+        const suffix = qs.toString() ? `?${qs.toString()}` : "";
+        return api.operation(token, `/v1/projects/${encodeURIComponent(project_id)}/unblockers${suffix}`);
+      }),
+  );
+
+  const unblockersResolve = server.tool(
+    {
+      name: "unblockers_resolve",
+      title: "Resolve Run Unblocker",
+      description:
+        "Resolve or dismiss a Run unblocker once across Sub-step, Home, and Chat. Pass transient credentials or verification codes only via value_handle, never raw secret text.",
+      inputSchema: z.strictObject({
+        project_id: projectIdSchema,
+        unblocker_id: unblockerIdSchema,
+        action: z
+          .string()
+          .min(1)
+          .max(64)
+          .optional()
+          .describe("Resolution action identifier (defaults to 'resolve'; pass 'dismiss' to dismiss)."),
+        value_handle: z
+          .string()
+          .min(1)
+          .max(200)
+          .optional()
+          .describe("Opaque transient broker handle when providing an OTP or credential reference."),
+      }),
+      outputSchema: genericRecordOutputSchema,
+      annotations: mutateClosedAnnotations,
+    },
+    ({ project_id, unblocker_id, ...body }, ctx) =>
+      runTool(ctx, (token) =>
+        api.operation(
+          token,
+          `/v1/projects/${encodeURIComponent(project_id)}/unblockers/${encodeURIComponent(unblocker_id)}/resolve`,
+          {
+            method: "POST",
+            body,
+          },
+        ),
+      ),
+  );
+
+  const memoriesBrief = server.tool(
+    {
+      name: "memories_brief",
+      title: "Get Project Memory Brief",
+      description:
+        "Read the Project Memory brief: pending 'Is this right?' confirm blocks, Project-scoped summary, optional high-level Workspace overview, and Rules, Personas, How it behaves, and How to test it sections.",
+      inputSchema: z.strictObject({ project_id: projectIdSchema }),
+      outputSchema: genericRecordOutputSchema,
+      annotations: readOnlyAnnotations,
+    },
+    ({ project_id }, ctx) =>
+      runTool(ctx, (token) => api.operation(token, `/v1/projects/${encodeURIComponent(project_id)}/memory/brief`)),
+  );
+
+  const memoriesDecide = server.tool(
+    {
+      name: "memories_decide",
+      title: "Decide Memory Proposal",
+      description:
+        "Decide on a proposed Project Memory record: APPROVED (Keep it), BUG (It is a bug — files a Run-linked Project Bug), REJECTED (Not true), or ARCHIVED.",
+      inputSchema: z.strictObject({
+        project_id: projectIdSchema,
+        memory_id: memoryIdSchema,
+        revision: z.number().int().positive().describe("Current Memory revision integer."),
+        decision: z.enum(["APPROVED", "BUG", "REJECTED", "ARCHIVED"]).describe("Human decision for the Memory record."),
+      }),
+      outputSchema: genericRecordOutputSchema,
+      annotations: mutateClosedAnnotations,
+    },
+    ({ project_id, memory_id, revision, decision }, ctx) =>
+      runTool(ctx, (token) =>
+        api.operation(token, `/v1/projects/${encodeURIComponent(project_id)}/memory/${encodeURIComponent(memory_id)}`, {
+          method: "POST",
+          body: { revision, decision },
+        }),
+      ),
+  );
+
+  const bugsList = server.tool(
+    {
+      name: "bugs_list",
+      title: "List Project Bugs",
+      description:
+        "List deduplicated Project bugs (with 3-vector Priority Intelligence and Run review URLs), state-group counts, and bug settings. Pass run_id to fetch or materialize the confirmed bug for a FAILED Run.",
+      inputSchema: z.strictObject({
+        project_id: projectIdSchema,
+        state_group: z
+          .enum(["TRIAGE", "OPEN", "FIXING", "DRAFT_PR", "VERIFYING", "RESOLVED", "IGNORED"])
+          .optional()
+          .describe("Optional workflow state-group filter."),
+        category: z
+          .enum(["FUNCTIONAL", "LATENCY_CPU", "MEMORY", "CONSOLE_5XX"])
+          .optional()
+          .describe("Optional bug category filter."),
+        severity: z
+          .enum(["P0", "P1", "P2", "P3"])
+          .optional()
+          .describe("Optional priority severity filter."),
+        run_id: runIdSchema
+          .optional()
+          .describe("Optional Run ID filter returning confirmed bugs linked to that Run."),
+      }),
+      outputSchema: genericRecordOutputSchema,
+      annotations: readOnlyAnnotations,
+    },
+    ({ project_id, state_group, category, severity, run_id }, ctx) =>
+      runTool(ctx, (token) => {
+        const qs = new URLSearchParams();
+        if (state_group) qs.set("stateGroup", state_group);
+        if (category) qs.set("category", category);
+        if (severity) qs.set("severity", severity);
+        if (run_id) qs.set("run_id", run_id);
+        const suffix = qs.toString() ? `?${qs.toString()}` : "";
+        return api.operation(token, `/v1/projects/${encodeURIComponent(project_id)}/bugs${suffix}`);
+      }),
+  );
+
+  const bugsGet = server.tool(
+    {
+      name: "bugs_get",
+      title: "Get Project Bug & Priority Intelligence",
+      description:
+        "Read one Project bug by bug_... ID or Project key (e.g. QA-1) including its Priority Intelligence rationale, runReviewUrl, evidence packet, and recent Run occurrences.",
+      inputSchema: z.strictObject({
+        project_id: projectIdSchema,
+        bug_id: bugRefSchema,
+      }),
+      outputSchema: genericRecordOutputSchema,
+      annotations: readOnlyAnnotations,
+    },
+    ({ project_id, bug_id }, ctx) =>
+      runTool(ctx, (token) =>
+        api.operation(token, `/v1/projects/${encodeURIComponent(project_id)}/bugs/${encodeURIComponent(bug_id)}`),
+      ),
+  );
+
+  const bugsTriage = server.tool(
+    {
+      name: "bugs_triage",
+      title: "Triage Project Bug",
+      description:
+        "Transition a Project bug across workflow states (accept, ignore, snooze, mark_duplicate, resolve, reopen, intentional) or override its severity (calibrating route Priority Intelligence).",
+      inputSchema: z.strictObject({
+        project_id: projectIdSchema,
+        bug_id: bugRefSchema,
+        action: z
+          .enum(["accept", "ignore", "snooze", "mark_duplicate", "resolve", "reopen", "intentional"])
+          .describe("Triage transition action to apply."),
+        severity: z
+          .enum(["P0", "P1", "P2", "P3"])
+          .optional()
+          .describe("Optional explicit priority override (P0-P3)."),
+        snoozed_until: z
+          .string()
+          .max(64)
+          .optional()
+          .describe("Optional UTC RFC3339 timestamp when a snoozed bug should wake."),
+        duplicate_of_bug_id: z
+          .string()
+          .regex(/^bug_[a-f0-9]{32}$/)
+          .optional()
+          .describe("Canonical bug_<32 hex> ID when action is mark_duplicate."),
+      }),
+      outputSchema: genericRecordOutputSchema,
+      annotations: mutateClosedAnnotations,
+    },
+    ({ project_id, bug_id, action, severity, snoozed_until, duplicate_of_bug_id }, ctx) =>
+      runTool(ctx, (token) =>
+        api.operation(token, `/v1/projects/${encodeURIComponent(project_id)}/bugs/${encodeURIComponent(bug_id)}`, {
+          method: "PATCH",
+          body: {
+            action,
+            ...(severity ? { severity } : {}),
+            ...(snoozed_until ? { snoozedUntil: snoozed_until } : {}),
+            ...(duplicate_of_bug_id ? { duplicateOfBugId: duplicate_of_bug_id } : {}),
+          },
+        }),
+      ),
+  );
+
+  const bugsReprioritize = server.tool(
+    {
+      name: "bugs_reprioritize",
+      title: "Recompute or Override Bug Priority Intelligence",
+      description:
+        "Recompute or override dynamic Bug Priority Intelligence across user_action, user_context (kept Rules, critical UserJourneys, PR blockers), and usage_context (PostHog signals, ScreenGraph volume, occurrences, regressions).",
+      inputSchema: z.strictObject({
+        project_id: projectIdSchema,
+        bug_id: bugRefSchema,
+        severity: z
+          .enum(["P0", "P1", "P2", "P3"])
+          .optional()
+          .describe("Optional explicit priority override (P0-P3)."),
+        confirmed: z
+          .boolean()
+          .optional()
+          .describe("Mark true when user review confirmed the bug on the Run page."),
+        fix_requested: z
+          .boolean()
+          .optional()
+          .describe("Mark true when the user requested a Verified Fix Draft PR for this bug."),
+      }),
+      outputSchema: genericRecordOutputSchema,
+      annotations: mutateClosedAnnotations,
+    },
+    ({ project_id, bug_id, ...body }, ctx) =>
+      runTool(ctx, (token) =>
+        api.operation(
+          token,
+          `/v1/projects/${encodeURIComponent(project_id)}/bugs/${encodeURIComponent(bug_id)}/reprioritize`,
+          {
+            method: "POST",
+            body,
+          },
+        ),
+      ),
+  );
+
   return {
     workspacesList,
     workspacesCreate,
@@ -542,6 +917,7 @@ export function registerQaArmyCloudTools(
     testsGet,
     testsCreate,
     testsDelete,
+    testsQuarantine,
     testsRun,
     testUrl,
     screenGraphCrawl,
@@ -555,5 +931,16 @@ export function registerQaArmyCloudTools(
     signalsSend,
     signalsList,
     accountFreeTierStatus,
+    nextActionsGet,
+    nextActionsAct,
+    actionCatalogGet,
+    unblockersList,
+    unblockersResolve,
+    memoriesBrief,
+    memoriesDecide,
+    bugsList,
+    bugsGet,
+    bugsTriage,
+    bugsReprioritize,
   };
 }

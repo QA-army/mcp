@@ -74,6 +74,7 @@ describe("c16b0a4: bug tools reach exactly the bug that was named", () => {
   const tools = [
     { name: "bugs.get", extra: {}, method: "GET", suffix: "" },
     { name: "bugs.triage", extra: { action: "accept" }, method: "PATCH", suffix: "" },
+    { name: "bugs.reprioritize", extra: { confirmed: true }, method: "POST", suffix: "/reprioritize" },
     { name: "bugs.fix", extra: { request_key: "fix-request-1" }, method: "POST", suffix: "/fix" },
   ];
 
