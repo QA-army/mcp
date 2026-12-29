@@ -17,6 +17,7 @@ export interface RunReceipt {
   readonly cancellation_requested_at: string | null;
   readonly completed_at: string | null;
   readonly outcome_summary: string | null;
+  readonly confirmed_bug?: Readonly<Record<string, unknown>> | null;
 }
 type RunStatus = "READY" | "QUEUED" | "PROVISIONING" | "RUNNING" | "PASSED" | "FAILED" | "ERROR" | "CANCELLED";
 
@@ -99,6 +100,11 @@ function parseRun(value: unknown): RunReceipt {
     resolved_at: string(run.resolved_at),
     cancellation_requested_at: nullableString(run.cancellation_requested_at),
     completed_at: nullableString(run.completed_at), outcome_summary: nullableString(run.outcome_summary),
+    ...(run.confirmed_bug === null
+      ? { confirmed_bug: null }
+      : run.confirmed_bug && typeof run.confirmed_bug === "object" && !Array.isArray(run.confirmed_bug)
+        ? { confirmed_bug: record(run.confirmed_bug) }
+        : {}),
   };
 }
 

@@ -266,6 +266,18 @@ describe("QA.army Cloud MCP Server", () => {
       "signals_send",
       "signals_list",
       "account_free_tier_status",
+      "tests_quarantine",
+      "next_actions_get",
+      "next_actions_act",
+      "action_catalog_get",
+      "unblockers_list",
+      "unblockers_resolve",
+      "memories_brief",
+      "memories_decide",
+      "bugs_list",
+      "bugs_get",
+      "bugs_triage",
+      "bugs_reprioritize",
     ]);
 
     for (const tool of tools) {
@@ -1367,5 +1379,178 @@ describe("QA.army Cloud MCP Server", () => {
       test_id: TEST_ID,
       run_id: RUN_ID,
     });
+  });
+
+  it("serves public GET /setup-prompt, MCP setup_qa_army prompt, typed actions, quarantine, and confirmed_bug over /mcp", async () => {
+    const confirmedBug = {
+      bug_id: `bug_${"8".repeat(32)}`,
+      project_key: "QAW-9",
+      title: "Cart checkout CTA returns HTTP 500",
+      severity: "P0" as const,
+      state_group: "TRIAGE",
+      step_sequence: 2,
+      priority_score: 96,
+      reassigned_from: "P1" as const,
+      rationale: "Confirmed checkout failure on primary user journey.",
+      run_review_url: `https://app.qa.army/dashboard/acme/projects/${PROJECT_ID}/tests/${TEST_ID}/runs/${RUN_ID}?bug=QAW-9#step-2`,
+    };
+    const apiFetch = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith(`/v1/runs/${RUN_ID}`) && (!init?.method || init.method === "GET")) {
+        return new Response(
+          JSON.stringify({
+            run: {
+              id: RUN_ID,
+              status: "FAILED",
+              workspace_id: WORKSPACE_ID,
+              project_id: PROJECT_ID,
+              test_group_id: null,
+              test_id: TEST_ID,
+              run_url: `https://app.qa.army/dashboard/acme/projects/${PROJECT_ID}/tests/${TEST_ID}/runs/${RUN_ID}`,
+              context_schema_version: 5,
+              context_hash: `sha256:${"a".repeat(64)}`,
+              resolved_at: "2026-12-07T00:00:00.000Z",
+              completed_at: "2026-12-07T00:01:00.000Z",
+              cancellation_requested_at: null,
+              outcome_summary: "Checkout failed with HTTP 500.",
+              confirmed_bug: confirmedBug,
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.endsWith(`/v1/projects/${PROJECT_ID}/action-catalog`)) {
+        return new Response(
+          JSON.stringify({ project_id: PROJECT_ID, summary: { total: 84, run_unblockers: 24, todos: 60 }, actions: [] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes(`/v1/projects/${PROJECT_ID}/next-actions`)) {
+        return new Response(
+          JSON.stringify({
+            project_id: PROJECT_ID,
+            next_action: { id: "bug:QAW-9", primitive: "todo", action_type_id: "todo.bug.review_confirmed_run_failure" },
+            items: [],
+            run_unblockers: [],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.endsWith(`/v1/tests/${TEST_ID}/quarantine`) && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({ test: { id: TEST_ID, quarantined: true, quarantine_reason: "Flaky modal" } }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.endsWith(`/v1/projects/${PROJECT_ID}/bugs/QAW-9/reprioritize`) && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({ bug: { ...confirmedBug, severity: "P0" } }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("{}", { status: 404 });
+    });
+
+    const token = "workos_oauth_bearer_token_setup";
+    const { server } = createQaArmyCloudServer({
+      apiBaseUrl: "https://api.qa.army",
+      oauth: createMockWorkOSOAuth(token),
+      fetch: apiFetch,
+    });
+    primeTestViews(server);
+    servers.push(server);
+
+    const mdRes = await server.fetch(new Request("https://mcp.qa.army/setup-prompt?app_url=https%3A%2F%2Fvaritea.example.com"));
+    expect(mdRes.status).toBe(200);
+    expect(mdRes.headers.get("content-type")).toContain("text/markdown");
+    const mdText = await mdRes.text();
+    expect(mdText).toContain("Set up QA.army (https://qa.army), a QA agent that runs plain-language tests against web apps, for this project. Do everything yourself; I only approve one link.");
+    expect(mdText).toContain("https://qa.army/auth.md");
+    expect(mdText).toContain("https://api.qa.army/v1/openapi.json");
+    expect(mdText).toContain("https://qa.army/skill.md");
+    expect(mdText).toContain("Discovered application URL: https://varitea.example.com");
+
+    const jsonRes = await server.fetch(
+      new Request("https://mcp.qa.army/setup-prompt", { headers: { accept: "application/json" } }),
+    );
+    expect(jsonRes.status).toBe(200);
+    const jsonBody = (await jsonRes.json()) as { name: string; mcp_endpoint: string; auth_guide: string };
+    expect(jsonBody).toMatchObject({
+      name: "setup_qa_army",
+      mcp_endpoint: "https://mcp.qa.army/mcp",
+      auth_guide: "https://qa.army/auth.md",
+    });
+
+    const promptsListRes = await server.fetch(
+      mcpRequest({ jsonrpc: "2.0", id: 201, method: "prompts/list", params: {} }, token),
+    );
+    expect(promptsListRes.status).toBe(200);
+    const promptsListRpc = await parseMcpResponse(promptsListRes);
+    const promptNames = ((promptsListRpc.result as { prompts: Array<{ name: string }> }).prompts ?? []).map((p) => p.name);
+    expect(promptNames).toContain("setup_qa_army");
+
+    const promptGetRes = await server.fetch(
+      mcpRequest(
+        {
+          jsonrpc: "2.0",
+          id: 202,
+          method: "prompts/get",
+          params: { name: "setup_qa_army", arguments: { app_url: "https://varitea.example.com" } },
+        },
+        token,
+      ),
+    );
+    expect(promptGetRes.status).toBe(200);
+    const promptGetRpc = await parseMcpResponse(promptGetRes);
+    expect(JSON.stringify(promptGetRpc.result)).toContain("I only approve one link.");
+
+    const runRes = await server.fetch(
+      mcpRequest(
+        { jsonrpc: "2.0", id: 203, method: "tools/call", params: { name: "runs_get", arguments: { run_id: RUN_ID } } },
+        token,
+      ),
+    );
+    const runRpc = await parseMcpResponse(runRes);
+    expect((runRpc.result as { structuredContent: Record<string, unknown> }).structuredContent).toMatchObject({
+      status: "FAILED",
+      confirmed_bug: confirmedBug,
+    });
+
+    const catalogRes = await server.fetch(
+      mcpRequest(
+        { jsonrpc: "2.0", id: 204, method: "tools/call", params: { name: "action_catalog_get", arguments: { project_id: PROJECT_ID } } },
+        token,
+      ),
+    );
+    const catalogRpc = await parseMcpResponse(catalogRes);
+    expect((catalogRpc.result as { structuredContent: Record<string, unknown> }).structuredContent).toMatchObject({
+      summary: { total: 84, run_unblockers: 24, todos: 60 },
+    });
+
+    const quarantineRes = await server.fetch(
+      mcpRequest(
+        {
+          jsonrpc: "2.0",
+          id: 205,
+          method: "tools/call",
+          params: { name: "tests_quarantine", arguments: { test_id: TEST_ID, quarantine: true, reason: "Flaky modal" } },
+        },
+        token,
+      ),
+    );
+    expect(((await parseMcpResponse(quarantineRes)).result as { isError?: boolean }).isError).not.toBe(true);
+
+    const reprioRes = await server.fetch(
+      mcpRequest(
+        {
+          jsonrpc: "2.0",
+          id: 206,
+          method: "tools/call",
+          params: { name: "bugs_reprioritize", arguments: { project_id: PROJECT_ID, bug_id: "QAW-9", severity: "P0", confirmed: true } },
+        },
+        token,
+      ),
+    );
+    expect(((await parseMcpResponse(reprioRes)).result as { isError?: boolean }).isError).not.toBe(true);
   });
 });

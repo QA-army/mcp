@@ -23,6 +23,18 @@ const inputs: Record<string, unknown> = {
   prs_list: { project_id: id("prj") }, prs_get: { verification_id: id("prv") },
   signals_send: { project_id: id("prj"), message: "Checkout is down" }, signals_list: { project_id: id("prj") },
   account_free_tier_status: { workspace_id: id("wsp") },
+  tests_quarantine: { test_id: id("tst"), quarantine: true, reason: "Flaky sandbox" },
+  next_actions_get: { project_id: id("prj") },
+  next_actions_act: { project_id: id("prj"), item_id: id("ubl"), action: "resolve" },
+  action_catalog_get: { project_id: id("prj") },
+  unblockers_list: { project_id: id("prj") },
+  unblockers_resolve: { project_id: id("prj"), unblocker_id: id("ubl"), action: "resolve" },
+  memories_brief: { project_id: id("prj") },
+  memories_decide: { project_id: id("prj"), memory_id: id("mem"), revision: 1, decision: "APPROVED" },
+  bugs_list: { project_id: id("prj") },
+  bugs_get: { project_id: id("prj"), bug_id: "QA-1" },
+  bugs_triage: { project_id: id("prj"), bug_id: "QA-1", action: "accept" },
+  bugs_reprioritize: { project_id: id("prj"), bug_id: "QA-1", confirmed: true },
 };
 const everyTool = (check: (tool: Tool) => void | Promise<void>) =>
   fc.assert(fc.asyncProperty(fc.constantFrom(...tools.map((tool) => tool.name)), async (name) => { await check(tools.find((tool) => tool.name === name)!); }), { examples: tools.map((tool) => [tool.name] as [string]) });

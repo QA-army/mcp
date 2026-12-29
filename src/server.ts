@@ -18,6 +18,7 @@ import {
 import { VenkatApi, ApiError } from "./api.js";
 import { executionPlatformField } from "./execution-platform.js";
 import { registerScreenGraphTools } from "./screen-graph.js";
+import { renderSetupQaArmyPrompt } from "./setup-prompt.js";
 
 const workspaceId = z.string().regex(/^wsp_[a-f0-9]{32}$/);
 const projectId = z.string().regex(/^prj_[a-f0-9]{32}$/);
@@ -34,6 +35,18 @@ const receipt = z.object({
   test_version: z.number().int().positive().nullable().optional(),
   context_hash: z.string(), resolved_at: z.string(), cancellation_requested_at: z.string().nullable(),
   completed_at: z.string().nullable(), outcome_summary: z.string().nullable(),
+  confirmed_bug: z.looseObject({
+    bug_id: z.string(),
+    project_key: z.string(),
+    severity: z.enum(["P0", "P1", "P2", "P3"]),
+    state_group: z.string(),
+    title: z.string(),
+    step_sequence: z.number().int().positive(),
+    priority_score: z.number().int().min(0).max(100),
+    reassigned_from: z.enum(["P0", "P1", "P2", "P3"]).nullable(),
+    rationale: z.string(),
+    run_review_url: z.string(),
+  }).nullable().optional(),
 });
 const runList = z.looseObject({ runs: z.array(z.looseObject(receipt.shape)), next_before: z.string().nullable() });
 const runWatch = z.looseObject({
@@ -67,8 +80,30 @@ export function createVenkatMcpServer(options: VenkatMcpOptions) {
     { name: "venkat", version: manifest.version },
     {
       instructions:
-        "Manage QA.army through server-authorized REST operations. For URL-first onboarding, call test_url with a web app URL (and optional prompt) to auto-select or create a Workspace and Web Project, run an existing Test or start onboarding generation, and poll within wait_ms. Never infer or submit Workspace scope.",
+        "Manage QA.army through server-authorized REST operations. For one-link repository onboarding, invoke the setup_qa_army prompt or call test_url with a web app URL (and optional prompt) to auto-select or create a Workspace and Web Project, run an existing Test or start onboarding generation, and poll within wait_ms. When a Run finishes FAILED, always share run_url and confirmed_bug (with priority and run_review_url) so the user reviews the confirmed bug on the Run page. Never infer or submit Workspace scope.",
     },
+  );
+  server.registerPrompt(
+    "setup_qa_army",
+    {
+      title: "Set up QA.army",
+      description:
+        "Canonical one-link QA.army setup prompt: discover app URL, claim agent credentials via https://qa.army/auth.md, create or reuse a Project, author one plain-language Test via https://qa.army/skill.md, and run it once with live Run URL and terminal evidence.",
+      argsSchema: z.object({
+        app_url: z.url().optional().describe("Optional discovered application URL for this repository."),
+      }),
+    },
+    ({ app_url }) => ({
+      messages: [
+        {
+          role: "user" as const,
+          content: {
+            type: "text" as const,
+            text: renderSetupQaArmyPrompt(app_url),
+          },
+        },
+      ],
+    }),
   );
   const verificationId=z.string().regex(/^prv_[a-f0-9]{32}$/),integrationId=z.string().regex(/^int_[a-f0-9]{32}$/);
   const requestKey=z.string().regex(/^[A-Za-z0-9_.:-]{8,128}$/).describe("Reuse this key only when retrying the same request after an uncertain response.");
@@ -156,10 +191,10 @@ export function createVenkatMcpServer(options: VenkatMcpOptions) {
   server.registerTool('memories.questions',{description:'Read or initialize a stable UTC daily set of three context-grounded Project questions. No questions are repeated to fill an exhausted set.',inputSchema:z.strictObject({project_id:projectId,day:z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional()}),outputSchema:genericOutput,annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true}},async({project_id,day})=>result(()=>api.operation(`/v1/projects/${project_id}/memory/clarifications${day?'/'+day:''}`)));
   server.registerTool('memories.answer',{description:'Answer, skip or correct a daily question with the expected answer revision (initially zero). Every answer becomes declared-intent knowledge requiring owner review, never observed evidence.',inputSchema:z.strictObject({project_id:projectId,day:z.string().regex(/^\d{4}-\d{2}-\d{2}$/),question_id:z.string().regex(/^mq_[a-f0-9]{32}$/),revision:z.number().int().nonnegative(),choice:z.number().int().min(0).max(2).nullable(),skipped:z.boolean(),elaboration:z.string().max(2000).optional()}).refine(v=>v.skipped?v.choice===null:v.choice!==null,'Choose one of three answers or skip'),outputSchema:genericOutput,annotations:mutate},async({project_id,...body})=>result(()=>api.operation(`/v1/projects/${project_id}/memory/clarifications`,'POST',body)));
   const memoryId=z.string().regex(/^mem_[a-f0-9]{32}$/);
-  for(const operation of ['list','graph','summary'] as const)server.registerTool(`memories.${operation}`,{description:`Read Project memory ${operation}.`,inputSchema:z.object({project_id:projectId}),outputSchema:genericOutput,annotations:readOnly},async({project_id})=>result(()=>api.operation(`/v1/projects/${project_id}/memory${operation==='list'?'':'/'+operation}`)));
+  for(const operation of ['list','brief','graph','summary'] as const)server.registerTool(`memories.${operation}`,{description:`Read Project memory ${operation}.`,inputSchema:z.object({project_id:projectId}),outputSchema:genericOutput,annotations:readOnly},async({project_id})=>result(()=>api.operation(`/v1/projects/${project_id}/memory${operation==='list'?'':'/'+operation}`)));
   server.registerTool('memories.create',{description:'Add product context; members create proposals and owners approve publication.',inputSchema:memoryFields.extend({project_id:projectId}),outputSchema:genericOutput,annotations:mutate},async({project_id,...body})=>result(()=>api.operation(`/v1/projects/${project_id}/memory`,'POST',body)));
   server.registerTool('memories.update',{description:'Correct memory with revision checking. Owner only.',inputSchema:memoryFields.extend({project_id:projectId,memory_id:memoryId,revision:version}),outputSchema:genericOutput,annotations:mutate},async({project_id,memory_id,...body})=>result(()=>api.operation(`/v1/projects/${project_id}/memory/${memory_id}`,'PATCH',body)));
-  server.registerTool('memories.decide',{description:'Approve, reject or archive memory. Owner only.',inputSchema:z.object({project_id:projectId,memory_id:memoryId,revision:version,decision:z.enum(['APPROVED','REJECTED','ARCHIVED'])}),outputSchema:genericOutput,annotations:mutate},async({project_id,memory_id,...body})=>result(()=>api.operation(`/v1/projects/${project_id}/memory/${memory_id}`,'POST',body)));
+  server.registerTool('memories.decide',{description:'Decide on a memory proposal: APPROVED (Keep it), BUG (It is a bug — files a Run-linked Project Bug), REJECTED (Not true), or ARCHIVED. Owner only.',inputSchema:z.object({project_id:projectId,memory_id:memoryId,revision:version,decision:z.enum(['APPROVED','BUG','REJECTED','ARCHIVED'])}),outputSchema:genericOutput,annotations:mutate},async({project_id,memory_id,...body})=>result(()=>api.operation(`/v1/projects/${project_id}/memory/${memory_id}`,'POST',body)));
   server.registerTool('memories.settings',{description:'Set automatic publication of verified observations. Inferences and conflicts require review. Owner only.',inputSchema:z.object({project_id:projectId,auto_learn:z.boolean()}),outputSchema:genericOutput,annotations:mutate},async({project_id,...body})=>result(()=>api.operation(`/v1/projects/${project_id}/memory/settings`,'PATCH',body)));
   server.registerTool('memories.import',{description:'Extract review-required proposals from pasted specifications.',inputSchema:z.object({project_id:projectId,title:z.string().min(1).max(150),text:z.string().min(1).max(100000)}),outputSchema:genericOutput,annotations:mutate},async({project_id,...body})=>result(()=>api.operation(`/v1/projects/${project_id}/memory/imports`,'POST',body)));
   server.registerTool('memories.history',{description:'Queue review-required proposals from recent historical Runs.',inputSchema:z.object({project_id:projectId}),outputSchema:genericOutput,annotations:mutate},async({project_id})=>result(()=>api.operation(`/v1/projects/${project_id}/memory/history`,'POST',{})));
@@ -307,6 +342,17 @@ export function createVenkatMcpServer(options: VenkatMcpOptions) {
     inputSchema: z.object({ test_id: testId, version }), outputSchema: genericOutput,
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
   }, async ({ test_id, version: current }) => result(() => api.operation(`/v1/tests/${encodeURIComponent(test_id)}`, "DELETE", undefined, current)));
+  server.registerTool("tests.quarantine", {
+    description: "Quarantine or restore a flaky saved Test without deleting it so flaky tests stop blocking PR checks while healing.",
+    inputSchema: z.strictObject({
+      test_id: testId,
+      quarantine: z.boolean(),
+      reason: z.string().max(500).nullable().optional(),
+    }),
+    outputSchema: genericOutput,
+    annotations: mutate,
+  }, async ({ test_id, ...body }) =>
+    result(() => api.operation(`/v1/tests/${encodeURIComponent(test_id)}/quarantine`, "POST", body)));
   server.registerTool("tests.handoff_preview", {
     description: "Preview resolved or blocked 1-hop verified step reuse for a saved Test (zero Runs charged).",
     inputSchema: z.strictObject({
@@ -759,26 +805,28 @@ export function createVenkatMcpServer(options: VenkatMcpOptions) {
 
   const bugRef = z.string().regex(/^(?:bug_[a-f0-9]{32}|[A-Z0-9]{2,8}-[1-9][0-9]*)$/).describe("Bug ID (bug_<hex32>) or project key (e.g. QAW-12).");
   server.registerTool("bugs.list", {
-    description: "List deduplicated Project bugs (functional assertions, latency/INP regressions, memory growth, HTTP 5xx, uncaught exceptions) and bug/execution settings.",
+    description: "List deduplicated Project bugs (functional assertions, latency/INP regressions, memory growth, HTTP 5xx, uncaught exceptions), Priority Intelligence, and bug/execution settings.",
     inputSchema: z.strictObject({
       project_id: projectId,
-      state_group: z.enum(["TRIAGE", "OPEN", "FIXING", "DRAFT_PR", "RESOLVED", "IGNORED"]).optional(),
+      state_group: z.enum(["TRIAGE", "OPEN", "FIXING", "DRAFT_PR", "VERIFYING", "RESOLVED", "IGNORED"]).optional(),
       category: z.enum(["FUNCTIONAL", "LATENCY_CPU", "MEMORY", "CONSOLE_5XX"]).optional(),
       severity: z.enum(["P0", "P1", "P2", "P3"]).optional(),
+      run_id: runId.optional(),
     }),
     outputSchema: genericOutput,
     annotations: readOnly,
-  }, async ({ project_id, state_group, category, severity }) => result(() => {
+  }, async ({ project_id, state_group, category, severity, run_id }) => result(() => {
     const qs = new URLSearchParams();
     if (state_group) qs.set("stateGroup", state_group);
     if (category) qs.set("category", category);
     if (severity) qs.set("severity", severity);
+    if (run_id) qs.set("run_id", run_id);
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
     return api.operation(`/v1/projects/${encodeURIComponent(project_id)}/bugs${suffix}`);
   }));
 
   server.registerTool("bugs.get", {
-    description: "Read a single Project bug with full performance/memory telemetry, captured log lines, replay timestamp offset, and occurrences.",
+    description: "Read a single Project bug with Priority Intelligence, runReviewUrl, full performance/memory telemetry, captured log lines, and occurrences.",
     inputSchema: z.strictObject({
       project_id: projectId,
       bug_id: bugRef,
@@ -790,11 +838,11 @@ export function createVenkatMcpServer(options: VenkatMcpOptions) {
   ));
 
   server.registerTool("bugs.triage", {
-    description: "Transition a Project bug across Plane-style workflow lanes (accept, ignore, snooze, mark_duplicate, resolve, reopen) or update severity.",
+    description: "Transition a Project bug across workflow lanes (accept, ignore, snooze, mark_duplicate, resolve, reopen, intentional) or update severity (calibrating route Priority Intelligence).",
     inputSchema: z.strictObject({
       project_id: projectId,
       bug_id: bugRef,
-      action: z.enum(["accept", "ignore", "snooze", "mark_duplicate", "resolve", "reopen"]),
+      action: z.enum(["accept", "ignore", "snooze", "mark_duplicate", "resolve", "reopen", "intentional"]),
       severity: z.enum(["P0", "P1", "P2", "P3"]).optional(),
       snoozed_until: z.string().optional(),
       duplicate_of_bug_id: z.string().regex(/^bug_[a-f0-9]{32}$/).optional(),
@@ -811,6 +859,106 @@ export function createVenkatMcpServer(options: VenkatMcpOptions) {
         ...(snoozed_until ? { snoozedUntil: snoozed_until } : {}),
         ...(duplicate_of_bug_id ? { duplicateOfBugId: duplicate_of_bug_id } : {}),
       },
+    ),
+  ));
+
+  server.registerTool("bugs.reprioritize", {
+    description: "Recompute or override dynamic Bug Priority Intelligence across user_action, user_context (kept Rules, critical UserJourneys, PR blockers), and usage_context (PostHog signals, ScreenGraph volume, occurrences, regressions).",
+    inputSchema: z.strictObject({
+      project_id: projectId,
+      bug_id: bugRef,
+      severity: z.enum(["P0", "P1", "P2", "P3"]).optional(),
+      confirmed: z.boolean().optional(),
+      fix_requested: z.boolean().optional(),
+    }),
+    outputSchema: genericOutput,
+    annotations: mutate,
+  }, async ({ project_id, bug_id, ...body }) => result(() =>
+    api.operation(
+      `/v1/projects/${encodeURIComponent(project_id)}/bugs/${encodeURIComponent(bug_id)}/reprioritize`,
+      "POST",
+      body,
+    ),
+  ));
+
+  server.registerTool("next_actions.get", {
+    description: "Read the #1 recommended Next action (active Run unblocker first, then 100%-confirmed failed Run bug, else top DecisionModel-ranked To-do), top ranked action items, Get Started progress, and composer prompts.",
+    inputSchema: z.strictObject({
+      project_id: projectId,
+      limit: z.number().int().min(1).max(8).optional(),
+    }),
+    outputSchema: genericOutput,
+    annotations: readOnly,
+  }, async ({ project_id, limit }) => result(() => {
+    const suffix = limit !== undefined ? `?limit=${limit}` : "";
+    return api.operation(`/v1/projects/${encodeURIComponent(project_id)}/next-actions${suffix}`);
+  }));
+
+  server.registerTool("next_actions.act", {
+    description: "Act on any Run unblocker, confirmed Run bug, Memory confirmation (keep, bug, not_true), flaky Test quarantine, or Product To-do over the canonical underlying record.",
+    inputSchema: z.strictObject({
+      project_id: projectId,
+      item_id: z.string().regex(/^[A-Za-z0-9._:-]{3,120}$/),
+      action: z.string().min(1).max(64),
+      revision: z.number().int().positive().optional(),
+      value_handle: z.string().min(1).max(200).optional(),
+      severity: z.enum(["P0", "P1", "P2", "P3"]).optional(),
+      reason: z.string().max(500).nullable().optional(),
+      request_key: requestKey.optional(),
+    }),
+    outputSchema: genericOutput,
+    annotations: mutate,
+  }, async ({ project_id, item_id, request_key, ...body }) => result(() =>
+    api.operation(
+      `/v1/projects/${encodeURIComponent(project_id)}/next-actions/${encodeURIComponent(item_id)}/act`,
+      "POST",
+      body,
+      undefined,
+      request_key,
+    ),
+  ));
+
+  server.registerTool("next_actions.catalog", {
+    description: "Read the complete 84-item typed user action catalog (24 Run unblockers + 60 Product To-dos across 9 domains) and active Project action_type_ids.",
+    inputSchema: z.strictObject({ project_id: projectId }),
+    outputSchema: genericOutput,
+    annotations: readOnly,
+  }, async ({ project_id }) => result(() =>
+    api.operation(`/v1/projects/${encodeURIComponent(project_id)}/action-catalog`),
+  ));
+
+  server.registerTool("unblockers.list", {
+    description: "List active Run unblockers (strictly separate from Product To-dos) across blocked Sub-steps, Project Home, and Chat.",
+    inputSchema: z.strictObject({
+      project_id: projectId,
+      run_id: runId.optional(),
+      include_resolved: z.boolean().optional(),
+    }),
+    outputSchema: genericOutput,
+    annotations: readOnly,
+  }, async ({ project_id, run_id, include_resolved }) => result(() => {
+    const qs = new URLSearchParams();
+    if (run_id) qs.set("run_id", run_id);
+    if (include_resolved) qs.set("include_resolved", "true");
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return api.operation(`/v1/projects/${encodeURIComponent(project_id)}/unblockers${suffix}`);
+  }));
+
+  server.registerTool("unblockers.resolve", {
+    description: "Resolve or dismiss a Run unblocker once across Sub-step, Home, and Chat. Pass transient credentials or OTPs only as an opaque value_handle, never raw secret text.",
+    inputSchema: z.strictObject({
+      project_id: projectId,
+      unblocker_id: z.string().regex(/^ubl_[a-f0-9]{32}$/),
+      action: z.string().min(1).max(64).optional(),
+      value_handle: z.string().min(1).max(200).optional(),
+    }),
+    outputSchema: genericOutput,
+    annotations: mutate,
+  }, async ({ project_id, unblocker_id, ...body }) => result(() =>
+    api.operation(
+      `/v1/projects/${encodeURIComponent(project_id)}/unblockers/${encodeURIComponent(unblocker_id)}/resolve`,
+      "POST",
+      body,
     ),
   ));
 

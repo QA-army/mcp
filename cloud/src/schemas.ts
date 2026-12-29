@@ -110,6 +110,34 @@ export const evidenceItemSchema = z.object({
   captured_at: z.string(),
 });
 
+export const confirmedBugSummarySchema = z.object({
+  bug_id: z.string().regex(/^bug_[a-f0-9]{32}$/),
+  project_key: z.string().regex(/^[A-Z0-9]{2,8}-[1-9][0-9]*$/),
+  severity: z.enum(["P0", "P1", "P2", "P3"]),
+  state_group: z.string(),
+  title: z.string(),
+  step_sequence: z.number().int().positive(),
+  priority_score: z.number().int().min(0).max(100),
+  reassigned_from: z.enum(["P0", "P1", "P2", "P3"]).nullable(),
+  rationale: z.string(),
+  run_review_url: z.url(),
+});
+
+export const bugRefSchema = z
+  .string()
+  .regex(/^(?:bug_[a-f0-9]{32}|[A-Z0-9]{2,8}-[1-9][0-9]*)$/, "Expected bug_<32 hex> or Project Bug key (e.g. QA-1)")
+  .describe("Project Bug ID (bug_<32 hex>) or Project Bug key (for example, 'QA-1').");
+
+export const memoryIdSchema = z
+  .string()
+  .regex(/^mem_[a-f0-9]{32}$/, "Expected mem_<32 hex> Memory ID")
+  .describe("Project Memory record ID (mem_<32 hex>).");
+
+export const unblockerIdSchema = z
+  .string()
+  .regex(/^ubl_[a-f0-9]{32}$/, "Expected ubl_<32 hex> Run unblocker ID")
+  .describe("Run unblocker ID (ubl_<32 hex>).");
+
 export const runReceiptSchema = z.object({
   id: runIdSchema,
   status: runStatusSchema,
@@ -129,6 +157,7 @@ export const runReceiptSchema = z.object({
   outcome_summary: z.string().nullable(),
   steps: z.array(stepOutcomeSchema).optional(),
   evidence_count: z.number().int().nonnegative().optional(),
+  confirmed_bug: confirmedBugSummarySchema.nullable().optional(),
 });
 
 export const runEvidenceOutputSchema = z.object({

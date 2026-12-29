@@ -171,16 +171,19 @@ describe("QA.army MCP Run parity", () => {
     expect(listed.tools.map(({ name }) => name)).toEqual([
       "prs.approval_links", "prs.watch", "prs.watch_update", "prs.list", "prs.get", "prs.usage", "prs.settings", "prs.configure", "prs.cancel", "prs.rerun", "prs.promote",
       "builds.list", "builds.reserve", "builds.complete", "builds.sources", "builds.releases", "builds.import",
-      "memories.questions", "memories.answer", "memories.list", "memories.graph", "memories.summary", "memories.create", "memories.update", "memories.decide", "memories.settings", "memories.import", "memories.history", "memories.clear",
+      "memories.questions", "memories.answer", "memories.list", "memories.brief", "memories.graph", "memories.summary", "memories.create", "memories.update", "memories.decide", "memories.settings", "memories.import", "memories.history", "memories.clear",
       "workspaces.list", "workspaces.create", "workspaces.get", "workspaces.update",
       "projects.list", "projects.create", "members.list", "invitations.create",
       "groups.run", "groups.list", "groups.create", "groups.get", "groups.update",
-      "tests.list", "tests.create", "tests.get", "tests.update", "tests.archive", "tests.handoff_preview", "tests.handoff_mappings",
+      "tests.list", "tests.create", "tests.get", "tests.update", "tests.archive", "tests.quarantine", "tests.handoff_preview", "tests.handoff_mappings",
       "screen_graph.crawl", "screen_graph.get", "screen_graph.get_screen", "screen_graph.journeys",
       "runs.list", "runs.create", "runs.get", "runs.start", "runs.watch", "runs.evidence", "runs.cancel", "test_url",
       "billing.free_tier_check", "auth.claim_card", "integrations.connect_card",
       "signals.send", "signals.list",
-      "bugs.list", "bugs.get", "bugs.triage", "bugs.fix", "bugs.settings",
+      "bugs.list", "bugs.get", "bugs.triage", "bugs.reprioritize",
+      "next_actions.get", "next_actions.act", "next_actions.catalog",
+      "unblockers.list", "unblockers.resolve",
+      "bugs.fix", "bugs.settings",
     ]);
     const result = await client.callTool({
       name: "runs.create", arguments: { test_id: `tst_${"4".repeat(32)}` },
@@ -1042,6 +1045,87 @@ describe("QA.army MCP Run parity", () => {
     });
     expect(distinct409.isError).toBe(true);
     expect(JSON.stringify(distinct409)).toContain("tests.update");
+  });
+
+  it("serves the canonical setup_qa_army prompt and typed next_actions, unblockers, quarantine, and confirmed_bug tools", async () => {
+    const project = `prj_${"3".repeat(32)}`;
+    const testId = `tst_${"4".repeat(32)}`;
+    const runId = `run_${"1".repeat(32)}`;
+    const memoryId = `mem_${"5".repeat(32)}`;
+    const unblockerId = `ubl_${"6".repeat(32)}`;
+    const confirmedBug = {
+      bug_id: `bug_${"7".repeat(32)}`,
+      project_key: "QAW-1",
+      title: "Checkout button throws HTTP 500",
+      severity: "P0" as const,
+      state_group: "TRIAGE",
+      step_sequence: 3,
+      priority_score: 94,
+      reassigned_from: "P2" as const,
+      rationale: "Critical checkout user journey failed with HTTP 500.",
+      run_review_url: `https://app.qa.army/dashboard/first/projects/${project}/tests/${testId}/runs/${runId}?bug=QAW-1#step-3`,
+    };
+    const request = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith(`/v1/runs/${runId}`)) {
+        return new Response(
+          JSON.stringify({ run: { ...runObject("FAILED"), confirmed_bug: confirmedBug } }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.endsWith(`/v1/projects/${project}/next-actions?limit=5`)) {
+        return new Response(
+          JSON.stringify({
+            project_id: project,
+            next_action: { id: "bug:QAW-1", primitive: "todo", action_type_id: "todo.bug.review_confirmed_run_failure" },
+            items: [],
+            run_unblockers: [],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith(`/v1/projects/${project}/action-catalog`)) {
+        return new Response(JSON.stringify({ project_id: project, summary: { total: 84, run_unblockers: 24, todos: 60 } }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+
+    const server = createVenkatMcpServer({ baseUrl: "https://api.qa.army", accessToken: "token", request });
+    const client = new Client({ name: "setup-and-intelligence", version: "1" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await server.connect(b);
+    await client.connect(a);
+    open.push(client, server);
+
+    const prompts = await client.listPrompts();
+    expect(prompts.prompts.map((p) => p.name)).toContain("setup_qa_army");
+    const setupPrompt = await client.getPrompt({
+      name: "setup_qa_army",
+      arguments: { app_url: "https://drinkvaritea.example.com" },
+    });
+    const promptText = (setupPrompt.messages[0]?.content as { text: string }).text;
+    expect(promptText).toContain("Set up QA.army (https://qa.army), a QA agent that runs plain-language tests against web apps, for this project. Do everything yourself; I only approve one link.");
+    expect(promptText).toContain("https://qa.army/auth.md");
+    expect(promptText).toContain("https://api.qa.army/v1/openapi.json");
+    expect(promptText).toContain("https://qa.army/skill.md");
+    expect(promptText).toContain("Discovered application URL: https://drinkvaritea.example.com");
+
+    const runGet = await client.callTool({ name: "runs.get", arguments: { run_id: runId } });
+    expect(runGet.isError).not.toBe(true);
+    expect(runGet.structuredContent).toMatchObject({ status: "FAILED", confirmed_bug: confirmedBug });
+
+    expect((await client.callTool({ name: "next_actions.get", arguments: { project_id: project, limit: 5 } })).structuredContent)
+      .toMatchObject({ next_action: { action_type_id: "todo.bug.review_confirmed_run_failure" } });
+    expect((await client.callTool({ name: "next_actions.catalog", arguments: { project_id: project } })).structuredContent)
+      .toMatchObject({ summary: { total: 84, run_unblockers: 24, todos: 60 } });
+    expect((await client.callTool({ name: "memories.decide", arguments: { project_id: project, memory_id: memoryId, revision: 1, decision: "BUG" } })).isError)
+      .not.toBe(true);
+    expect((await client.callTool({ name: "tests.quarantine", arguments: { test_id: testId, quarantine: true, reason: "Flaky third-party banner" } })).isError)
+      .not.toBe(true);
+    expect((await client.callTool({ name: "bugs.reprioritize", arguments: { project_id: project, bug_id: "QAW-1", severity: "P0", confirmed: true } })).isError)
+      .not.toBe(true);
+    expect((await client.callTool({ name: "unblockers.resolve", arguments: { project_id: project, unblocker_id: unblockerId, action: "resolve", value_handle: "otp_handle_1" } })).isError)
+      .not.toBe(true);
   });
 });
 
