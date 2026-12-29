@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   normalizeFreeTierStatus,
   normalizePrVerification,
@@ -1174,5 +1174,245 @@ describe("QaArmyApiClient.getRun event kinds filter", () => {
     expect(receipt.steps?.every((step) => step.status === "UNKNOWN")).toBe(true);
 
     await expect(respond(status).getRun("token", RUN_ID)).rejects.toMatchObject({ status });
+  });
+});
+
+describe("QaArmyApiClient.testUrl polling", () => {
+  const GENERATION_ID = `tgn_${"6".repeat(32)}`;
+  const RUN_PATH = `/v1/runs/${RUN_ID}`;
+  const EVENTS_PATH = `${RUN_PATH}/events`;
+  const GENERATION_PATH = `/v1/test-generations/${GENERATION_ID}`;
+  const INPUT = { url: "https://example.test", project_id: PROJECT_ID };
+  const PROJECT = {
+    id: PROJECT_ID,
+    workspace_id: WORKSPACE_ID,
+    project_dashboard_url: `https://app.qa.army/dashboard/acme/projects/${PROJECT_ID}/tests`,
+  };
+
+  interface Scenario {
+    readonly project?: Record<string, unknown>;
+    readonly finalStatus?: "PASSED" | "FAILED" | "ERROR" | "CANCELLED";
+    /** Milliseconds from start until the Run settles. */
+    readonly runMs?: number;
+    readonly generationMs?: number;
+    /** Return a response to replace the nth (from 1) request to a path. */
+    readonly intercept?: (path: string, nth: number) => Response | undefined;
+  }
+
+  function testUrlApi(scenario: Scenario = {}) {
+    const calls: { readonly path: string; readonly at: number }[] = [];
+    const epoch = Date.now();
+    let settlesAt = Number.POSITIVE_INFINITY;
+    let generatedAt = Number.POSITIVE_INFINITY;
+    const events = buildStepEvents([1, 2, 3, 4, 5, 6], 3);
+    const run = () => runWithSavedSteps(3, Date.now() >= settlesAt ? (scenario.finalStatus ?? "PASSED") : "RUNNING");
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const { pathname: path } = new URL(String(input));
+      calls.push({ path, at: Date.now() - epoch });
+      const replaced = scenario.intercept?.(path, calls.filter((call) => call.path === path).length);
+      if (replaced) return replaced;
+      if (path === "/v1/workspaces") {
+        return Response.json({ workspaces: [{ id: WORKSPACE_ID, slug: "listed", archived_at: null }] });
+      }
+      if (path === `/v1/projects/${PROJECT_ID}`) return Response.json({ project: scenario.project ?? PROJECT });
+      if (path === `/v1/projects/${PROJECT_ID}/tests`) {
+        return Response.json({ tests: [{ id: TEST_ID, enabled: true, platform: "web" }] });
+      }
+      if (path === `/v1/projects/${PROJECT_ID}/test-generations`) {
+        generatedAt = Date.now() + (scenario.generationMs ?? 0);
+        return Response.json({ test_generation: { id: GENERATION_ID, status: "DISCOVERING" } });
+      }
+      if (path === GENERATION_PATH) {
+        const ready = Date.now() >= generatedAt;
+        return Response.json({
+          test_generation: { id: GENERATION_ID, status: ready ? "READY" : "DISCOVERING", ...(ready ? { test_id: TEST_ID } : {}) },
+        });
+      }
+      if (path === "/v1/runs" && init?.method === "POST") return Response.json({ run: { ...run(), status: "READY" } });
+      if (path === `${RUN_PATH}/start`) {
+        settlesAt = Date.now() + (scenario.runMs ?? 0);
+        return Response.json({ run: { ...run(), status: "RUNNING" } });
+      }
+      if (path === RUN_PATH) return Response.json({ run: run() });
+      if (path === EVENTS_PATH) {
+        const snapshot = run();
+        return Response.json({
+          schema_version: "run-event-page.v2",
+          run_id: RUN_ID,
+          run: snapshot,
+          events,
+          next_after: 6,
+          high_watermark: 6,
+          has_more: false,
+          terminal: snapshot.status !== "RUNNING",
+        });
+      }
+      return new Response("{}", { status: 404 });
+    });
+    return {
+      client: new QaArmyApiClient("https://api.qa.army", fetchMock),
+      count: (path: string) => calls.filter((call) => call.path === path).length,
+      times: (path: string) => calls.filter((call) => call.path === path).map((call) => call.at),
+    };
+  }
+
+  /** Run every timer the call schedules, without waiting for real time. */
+  async function settle<T>(pending: Promise<T>): Promise<T> {
+    const outcome = pending.then(
+      (value) => ({ value }),
+      (error: unknown) => ({ error }),
+    );
+    await vi.runAllTimersAsync();
+    const result = await outcome;
+    if ("error" in result) throw result.error;
+    return result.value;
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("takes the Workspace from the Project and does not list Workspaces", async () => {
+    const api = testUrlApi();
+    const result = await settle(api.client.testUrl("token", INPUT));
+
+    expect(result).toMatchObject({ mode: "existing_test_run", status: "PASSED", workspace_id: WORKSPACE_ID });
+    expect(api.count("/v1/workspaces")).toBe(0);
+  });
+
+  it("builds the watch link from the Project's own Workspace", async () => {
+    const api = testUrlApi({ generationMs: 60_000 });
+    const result = await settle(api.client.testUrl("token", { ...INPUT, prompt: "Check login", wait_ms: 0 }));
+
+    expect(result.live_watch_url).toBe(
+      `https://app.qa.army/dashboard/acme/projects/${PROJECT_ID}/preparations/${GENERATION_ID}`,
+    );
+    expect(api.count("/v1/workspaces")).toBe(0);
+  });
+
+  it.each([
+    ["workspace_id", { ...PROJECT, workspace_id: undefined }],
+    ["a dashboard URL", { ...PROJECT, project_dashboard_url: undefined }],
+    ["a trusted dashboard URL", { ...PROJECT, project_dashboard_url: "https://evil.example/dashboard/acme/projects/x" }],
+  ])("lists Workspaces when the Project response lacks %s", async (_missing, project) => {
+    const api = testUrlApi({ project, generationMs: 60_000 });
+    const result = await settle(api.client.testUrl("token", { ...INPUT, prompt: "Check login", wait_ms: 0 }));
+
+    expect(api.count("/v1/workspaces")).toBe(1);
+    expect(result.workspace_id).toBe(WORKSPACE_ID);
+    expect(result.live_watch_url).toContain("/dashboard/listed/projects/");
+  });
+
+  it("checks the Run status at once, then every 500 ms, and reads the events once at the end", async () => {
+    const api = testUrlApi({ runMs: 1_100 });
+    const result = await settle(api.client.testUrl("token", INPUT));
+
+    expect(api.times(RUN_PATH)).toEqual([0, 500, 1_000, 1_500]);
+    expect(api.times(EVENTS_PATH)).toEqual([1_500]);
+    expect(result.status).toBe("PASSED");
+  });
+
+  it("polls an unfinished Test generation every 500 ms", async () => {
+    const api = testUrlApi({ generationMs: 900 });
+    const result = await settle(api.client.testUrl("token", { ...INPUT, prompt: "Check login" }));
+
+    expect(api.times(GENERATION_PATH)).toEqual([500, 1_000]);
+    expect(result).toMatchObject({ mode: "generated_test_run", status: "PASSED" });
+  });
+
+  it("keeps a caller's poll interval", async () => {
+    const api = testUrlApi({ runMs: 1_100 });
+    await settle(api.client.testUrl("token", INPUT, { pollIntervalMs: 700 }));
+
+    expect(api.times(RUN_PATH)).toEqual([0, 700, 1_400]);
+    expect(api.count(EVENTS_PATH)).toBe(1);
+  });
+
+  it.each(["PASSED", "FAILED", "ERROR", "CANCELLED"] as const)("returns the full getRun receipt for a %s Run", async (finalStatus) => {
+    const api = testUrlApi({ runMs: 1_100, finalStatus });
+    const result = await settle(api.client.testUrl("token", INPUT));
+
+    expect(result.run?.steps?.map((step) => step.status)).toEqual(["PASSED", "PASSED", "PASSED"]);
+    expect(result.run).toEqual(await api.client.getRun("token", RUN_ID));
+    expect(result.status).toBe(finalStatus);
+  });
+
+  it("returns step progress when the wait ends before the Run does", async () => {
+    const api = testUrlApi({ runMs: 60_000 });
+    const result = await settle(api.client.testUrl("token", { ...INPUT, wait_ms: 1_200 }));
+
+    expect(api.times(RUN_PATH)).toEqual([0, 500, 1_000]);
+    expect(api.times(EVENTS_PATH)).toEqual([1_200]);
+    expect(result.status).toBe("RUNNING");
+    expect(result.run).toEqual(await api.client.getRun("token", RUN_ID));
+    expect(result.next_step).toContain("Run is in progress");
+  });
+
+  it("does not poll when wait_ms is 0", async () => {
+    const api = testUrlApi({ runMs: 1_100 });
+    const result = await settle(api.client.testUrl("token", { ...INPUT, wait_ms: 0 }));
+
+    expect(result.status).toBe("RUNNING");
+    expect(api.count(RUN_PATH) + api.count(EVENTS_PATH)).toBe(0);
+  });
+
+  const rateLimited = (retryAfter?: string) =>
+    Response.json({ code: "rate_limited" }, { status: 429, headers: retryAfter ? { "retry-after": retryAfter } : {} });
+
+  it.each([
+    ["Retry-After seconds", () => rateLimited("3"), 3_000],
+    ["a Retry-After date", () => rateLimited(new Date(Date.now() + 4_000).toUTCString()), 4_000],
+    ["2 s without Retry-After", () => rateLimited(), 2_000],
+    ["the poll interval when Retry-After is shorter", () => rateLimited("0"), 500],
+  ])("waits %s after a rate-limited status read", async (_label, limited, expected) => {
+    vi.setSystemTime(new Date("2026-12-07T00:00:00.000Z")); // HTTP dates have whole seconds.
+    const api = testUrlApi({ intercept: (path, nth) => (path === RUN_PATH && nth === 1 ? limited() : undefined) });
+    const result = await settle(api.client.testUrl("token", INPUT));
+
+    expect(api.times(RUN_PATH)).toEqual([0, expected]);
+    expect(api.count(EVENTS_PATH)).toBe(1);
+    expect(result.status).toBe("PASSED");
+  });
+
+  it("waits out a rate limit while polling a Test generation", async () => {
+    const api = testUrlApi({ intercept: (path, nth) => (path === GENERATION_PATH && nth === 1 ? rateLimited("3") : undefined) });
+    const result = await settle(api.client.testUrl("token", { ...INPUT, prompt: "Check login" }));
+
+    expect(api.times(GENERATION_PATH)).toEqual([500, 3_500]);
+    expect(result.status).toBe("PASSED");
+  });
+
+  it("stays within wait_ms when Retry-After is longer, and reports a limit that never lifts", async () => {
+    const api = testUrlApi({
+      intercept: (path) => (path === RUN_PATH || path === EVENTS_PATH ? rateLimited("60") : undefined),
+    });
+
+    await expect(settle(api.client.testUrl("token", { ...INPUT, wait_ms: 5_000 }))).rejects.toMatchObject({ status: 429 });
+    expect(api.times(EVENTS_PATH)).toEqual([5_000]);
+    expect(api.times(RUN_PATH)).toEqual([0, 5_000]);
+  });
+
+  it("survives one failed status read by falling back to the full read", async () => {
+    const api = testUrlApi({
+      runMs: 1_100,
+      intercept: (path, nth) => (path === RUN_PATH && nth === 2 ? new Response("{}", { status: 500 }) : undefined),
+    });
+    const result = await settle(api.client.testUrl("token", INPUT));
+
+    expect(api.times(RUN_PATH)).toEqual([0, 500, 1_000, 1_500]);
+    expect(api.times(EVENTS_PATH)).toEqual([500, 1_500]);
+    expect(result.status).toBe("PASSED");
+  });
+
+  it.each([401, 403, 404, 500, 503])("still fails when the Run cannot be read at all (HTTP %i)", async (status) => {
+    const api = testUrlApi({
+      intercept: (path) => (path === RUN_PATH || path === EVENTS_PATH ? new Response("{}", { status }) : undefined),
+    });
+
+    await expect(settle(api.client.testUrl("token", INPUT))).rejects.toMatchObject({ status });
+    expect(api.times(EVENTS_PATH)).toEqual([0]);
   });
 });

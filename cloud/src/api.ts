@@ -69,6 +69,7 @@ export class QaArmyApiError extends Error {
     readonly status: number,
     readonly code?: string,
     readonly remediation?: string,
+    readonly retryAfterMs?: number,
   ) {
     const codePart = code ? `, ${code}` : "";
     const detailPart = remediation ? `: ${remediation}` : "";
@@ -88,7 +89,8 @@ export interface ApiRequestOptions {
 const RUN_EVENTS_PAGE_LIMIT = 500;
 export const DEFAULT_TEST_URL_WAIT_MS = 25_000;
 export const MAX_TEST_URL_WAIT_MS = 45_000;
-const DEFAULT_TEST_URL_POLL_MS = 2_000;
+const DEFAULT_TEST_URL_POLL_MS = 500;
+const DEFAULT_RATE_LIMIT_BACKOFF_MS = 2_000;
 const TERMINAL_RUN_STATUSES = new Set(["PASSED", "FAILED", "ERROR", "CANCELLED"]);
 const ACTIVE_GENERATION_STATUSES = new Set(["QUEUED", "DISCOVERING", "PLANNING", "VALIDATING"]);
 
@@ -434,19 +436,16 @@ export class QaArmyApiClient {
     const runKey = input.request_key ? deriveSubIdempotencyKey(input.request_key, "run") : undefined;
     const genKey = input.request_key ? deriveSubIdempotencyKey(input.request_key, "gen") : undefined;
 
-    const workspace = await this.resolveOrCreateWorkspace(
-      accessToken,
-      targetUrl,
-      input.workspace_id,
-      wsKey,
-    );
-    const project = await this.resolveOrCreateWebProject(
-      accessToken,
-      workspace.id,
-      targetUrl,
-      input.project_id,
-      prjKey,
-    );
+    // A Project names its own Workspace, so list Workspaces only when that answer is missing or incomplete.
+    const knownProject = input.project_id ? await this.readProject(accessToken, input.project_id) : undefined;
+    const knownSlug = extractWorkspaceSlugFromDashboardUrl(knownProject?.dashboardUrl);
+    const workspace =
+      knownProject?.workspaceId && knownSlug
+        ? { id: knownProject.workspaceId, slug: knownSlug }
+        : await this.resolveOrCreateWorkspace(accessToken, targetUrl, input.workspace_id, wsKey);
+    const project = knownProject
+      ? { ...knownProject, workspaceId: knownProject.workspaceId ?? workspace.id }
+      : await this.resolveOrCreateWebProject(accessToken, workspace.id, targetUrl, prjKey);
     const workspaceSlug = workspace.slug ?? extractWorkspaceSlugFromDashboardUrl(project.dashboardUrl);
 
     if (!prompt) {
@@ -508,16 +507,22 @@ export class QaArmyApiClient {
     }
     const generationId = genIdParsed.data;
 
+    let generationDelayMs = pollIntervalMs;
     while (
       typeof generation.status === "string" &&
       ACTIVE_GENERATION_STATUSES.has(generation.status) &&
       Date.now() < deadline
     ) {
-      const sleepMs = Math.min(pollIntervalMs, Math.max(0, deadline - Date.now()));
+      const sleepMs = Math.min(generationDelayMs, Math.max(0, deadline - Date.now()));
       if (sleepMs <= 0) break;
       await sleep(sleepMs);
-      const polled = await this.operation(accessToken, `/v1/test-generations/${encodeURIComponent(generationId)}`);
-      generation = asRecord(polled.test_generation, "QA.army returned an invalid test generation");
+      generationDelayMs = pollIntervalMs;
+      try {
+        const polled = await this.operation(accessToken, `/v1/test-generations/${encodeURIComponent(generationId)}`);
+        generation = asRecord(polled.test_generation, "QA.army returned an invalid test generation");
+      } catch (error) {
+        generationDelayMs = rateLimitDelayMs(error, pollIntervalMs);
+      }
     }
 
     const liveWatchUrl = buildPreparationWatchUrl(workspaceSlug, project.id, generationId);
@@ -627,27 +632,26 @@ export class QaArmyApiClient {
     };
   }
 
+  private async readProject(
+    accessToken: string,
+    projectId: string,
+  ): Promise<{ readonly id: string; readonly workspaceId?: string; readonly dashboardUrl?: string }> {
+    const payload = await this.operation(accessToken, `/v1/projects/${encodeURIComponent(projectId)}`);
+    const project = asRecord(payload.project, "QA.army returned an invalid Project");
+    const workspaceId = workspaceIdSchema.safeParse(project.workspace_id);
+    return {
+      id: projectId,
+      ...(workspaceId.success ? { workspaceId: workspaceId.data } : {}),
+      ...(typeof project.project_dashboard_url === "string" ? { dashboardUrl: project.project_dashboard_url } : {}),
+    };
+  }
+
   private async resolveOrCreateWebProject(
     accessToken: string,
     workspaceId: string,
     targetUrl: URL,
-    projectId?: string,
     idempotencyKey?: string,
   ): Promise<{ readonly id: string; readonly workspaceId: string; readonly dashboardUrl?: string }> {
-    if (projectId) {
-      const payload = await this.operation(accessToken, `/v1/projects/${encodeURIComponent(projectId)}`);
-      const project = asRecord(payload.project, "QA.army returned an invalid Project");
-      const resolvedWorkspaceId =
-        typeof project.workspace_id === "string" && workspaceIdSchema.safeParse(project.workspace_id).success
-          ? project.workspace_id
-          : workspaceId;
-      return {
-        id: projectId,
-        workspaceId: resolvedWorkspaceId,
-        ...(typeof project.project_dashboard_url === "string" ? { dashboardUrl: project.project_dashboard_url } : {}),
-      };
-    }
-
     const listPayload = await this.operation(accessToken, `/v1/workspaces/${encodeURIComponent(workspaceId)}/projects`);
     const rawProjects = Array.isArray(listPayload.projects) ? listPayload.projects : [];
     const activeWebProjects = rawProjects.filter(
@@ -801,13 +805,31 @@ export class QaArmyApiClient {
         ? await this.startRun(accessToken, created.id, deriveStartRunIdempotencyKey(created.id, requestKey))
         : created;
 
+    let polled = false;
     while (!TERMINAL_RUN_STATUSES.has(current.status) && Date.now() < deadline) {
-      const sleepMs = Math.min(pollIntervalMs, Math.max(0, deadline - Date.now()));
-      if (sleepMs <= 0) break;
-      await sleep(sleepMs);
-      current = await this.getRun(accessToken, current.id);
+      polled = true;
+      let delayMs = pollIntervalMs;
+      try {
+        current = await this.readRunStatus(accessToken, current.id);
+      } catch (error) {
+        delayMs = rateLimitDelayMs(error, pollIntervalMs);
+      }
+      if (TERMINAL_RUN_STATUSES.has(current.status)) break;
+      await sleep(Math.min(delayMs, Math.max(0, deadline - Date.now())));
     }
-    return current;
+    // Step outcomes need the event ledger, so read it once, when the Run settles or the wait ends.
+    return polled ? this.getRun(accessToken, current.id) : current;
+  }
+
+  /** Read the Run without its event ledger. Any failure but a rate limit falls back to the full read. */
+  private async readRunStatus(accessToken: string, runId: string): Promise<RunReceipt> {
+    try {
+      const payload = await this.operation(accessToken, `/v1/runs/${encodeURIComponent(runId)}`);
+      return parseRunReceipt(payload.run);
+    } catch (error) {
+      if (error instanceof QaArmyApiError && error.status === 429) throw error;
+      return this.getRun(accessToken, runId);
+    }
   }
 
   private async call(
@@ -875,7 +897,8 @@ export class QaArmyApiClient {
       if (response.status === 403 && code === "agent_capability_denied" && !remediation) {
         remediation = "This operation is outside the current credential capability.";
       }
-      throw new QaArmyApiError(response.status, code, remediation);
+      const retryAfterMs = response.status === 429 ? parseRetryAfterMs(response.headers.get("retry-after")) : undefined;
+      throw new QaArmyApiError(response.status, code, remediation, retryAfterMs);
     }
 
     if (response.status === 204) {
@@ -1407,6 +1430,20 @@ function buildPreparationWatchUrl(
     return `${APP_ORIGIN}/dashboard/${encodeURIComponent(workspaceSlug)}/projects/${encodeURIComponent(projectId)}/preparations/${encodeURIComponent(generationId)}`;
   }
   return `${APP_ORIGIN}/dashboard`;
+}
+
+function parseRetryAfterMs(value: string | null): number | undefined {
+  const raw = value?.trim();
+  if (!raw) return undefined;
+  if (/^\d+(?:\.\d+)?$/.test(raw)) return Math.ceil(Number(raw) * 1_000);
+  const timestamp = Date.parse(raw);
+  return Number.isFinite(timestamp) ? Math.max(0, timestamp - Date.now()) : undefined;
+}
+
+/** How long to wait before polling again after a 429. Rethrows every other error. */
+function rateLimitDelayMs(error: unknown, pollIntervalMs: number): number {
+  if (!(error instanceof QaArmyApiError) || error.status !== 429) throw error;
+  return Math.max(pollIntervalMs, error.retryAfterMs ?? DEFAULT_RATE_LIMIT_BACKOFF_MS);
 }
 
 function sleep(ms: number): Promise<void> {
