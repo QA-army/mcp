@@ -45,7 +45,7 @@ export function createQaArmyCloudServer(options: QaArmyCloudServerOptions = {}) 
     name: "qa-army",
     version: "0.1.0",
     title: "QA.army",
-    description: "Autonomous E2E QA & PR verification for web and mobile products via QA.army.",
+    description: "The agentic AI QA platform and verification cloud for small software teams and cloud agents — plain-language E2E tests, Cloud Runs, and GitHub PR verification.",
     websiteUrl: "https://www.qa.army",
     instructions:
       "Use QA.army tools to inspect Workspaces, Projects, Tests, Runs, Next Actions, Run unblockers, Memory, Project Bugs, PR verifications, and production QA signals. For one-link repository onboarding, invoke the setup_qa_army prompt or call test_url with their web app URL (and optional prompt) to auto-select or create a Workspace and Web Project, run an existing Test or start onboarding Test generation, and inspect the result. When a Run finishes FAILED, always share run_url and confirmed_bug (with priority and run_review_url) so the user reviews the confirmed bug on the Run page. Or manage resources step by step with workspaces_list, workspaces_create, projects_create, tests_create, tests_delete, tests_quarantine, and tests_run. Never infer Workspace authority or treat missing, error, or historical Runs as merge readiness.",
