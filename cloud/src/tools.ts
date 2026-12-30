@@ -101,7 +101,7 @@ export function registerQaArmyCloudTools(
       name: "workspaces_list",
       title: "List Workspaces",
       description:
-        "List every Workspace authorized for the signed-in QA.army account. If workspaces is empty, call workspaces_create next to create a Workspace before calling projects_create or tests_create.",
+        "List every Workspace authorized for the signed-in QA.army account. When no Workspace exists yet, a new Workspace can be created with workspaces_create before creating Projects or Tests.",
       inputSchema: z.strictObject({}),
       outputSchema: genericRecordOutputSchema,
       annotations: readOnlyAnnotations,
@@ -126,7 +126,7 @@ export function registerQaArmyCloudTools(
       name: "workspaces_create",
       title: "Create Workspace",
       description:
-        "Create a new QA.army Workspace (with OWNER membership) for the signed-in account. Call this when workspaces_list returns an empty list before creating a Project or running a Test.",
+        "Create a new QA.army Workspace (with OWNER membership) for the signed-in account when workspaces_list returns an empty list.",
       inputSchema: workspaceCreateInputSchema,
       outputSchema: genericRecordOutputSchema,
       annotations: mutateClosedAnnotations,
@@ -202,7 +202,7 @@ export function registerQaArmyCloudTools(
     {
       name: "tests_create",
       title: "Create Test",
-      description: "Create a durable Test with ordered steps in one authorized Project. Supports act, assert, files, screenshot, login, signup, verify_otp, and verify_link steps, plus optional execution_runtime ('e2e' or 'midscene'). Optional platform is web, ios, android, desktop, or mac, and every plan accepts every value. Omit it to keep the platform implied by native_target (web when absent). ios, android, desktop, and mac require the matching native_target. Saving does not start a Run. If you hit the Free 10-Test limit, call tests_delete to remove an unused Test or upgrade.",
+      description: "Create a durable Test with ordered steps in one authorized Project. Supports act, assert, files, screenshot, login, signup, verify_otp, and verify_link steps, plus optional execution_runtime ('e2e' or 'midscene'). Optional platform is web, ios, android, desktop, or mac, and every plan accepts every value. Omit it to keep the platform implied by native_target (web when absent). ios, android, desktop, and mac require the matching native_target. Saving does not start a Run. Unused saved Tests can be removed with tests_delete to free a slot under the Free 10-Test cap.",
       inputSchema: testsCreateInputSchema,
       outputSchema: genericRecordOutputSchema,
       annotations: mutateClosedAnnotations,
@@ -254,7 +254,7 @@ export function registerQaArmyCloudTools(
       name: "tests_run",
       title: "Run Test",
       description:
-        "Create and start a QA.army Cloud Run for a saved Test in a fresh, isolated browser or device environment. Optional platform must be web, ios, android, desktop, or mac and must match the saved Test. Every plan accepts every platform. web starts the existing runner. ios, android, desktop, and mac return HTTP 503 code dependency_unavailable with the message platform runner not yet available, and are not queued. That error is passed through. Run isolation separates runner compute, cookies, and browser storage between Runs; however, saved Tests execute real actions against the Project's target URL and may create records, submit forms, or modify state on that target environment. If the saved Test has ephemeral_created_resource_cleanup enabled, completing the Run also removes disposable signup or fixture resources created during that Run. Each Run consumes Workspace Cloud Run quota (1 Run for Web, 2 Runs for Mobile). Call 'tests_get' first so the user can review saved steps before running against sensitive environments.",
+        "Create and start a QA.army Cloud Run for a saved Test in a fresh, isolated browser or device environment. Optional platform must be web, ios, android, desktop, or mac and must match the saved Test. Every plan accepts every platform. web starts the existing runner. ios, android, desktop, and mac return HTTP 503 code dependency_unavailable with the message platform runner not yet available, and are not queued. That error is passed through. Run isolation separates runner compute, cookies, and browser storage between Runs; however, saved Tests execute real actions against the Project's target URL and may create records, submit forms, or modify state on that target environment. If the saved Test has ephemeral_created_resource_cleanup enabled, completing the Run also removes disposable signup or fixture resources created during that Run. Each Run consumes Workspace Cloud Run quota (1 Run for Web, 2 Runs for Mobile). Saved steps can be reviewed beforehand via tests_get.",
       inputSchema: z.strictObject({
         test_id: testIdSchema,
         request_key: requestKeySchema.optional(),
@@ -380,7 +380,7 @@ export function registerQaArmyCloudTools(
       name: "runs_get",
       title: "Get Run Verdict",
       description:
-        "Inspect live Run status and verdict (PASSED, FAILED, ERROR, CANCELLED), each step's outcome with the reason a step failed, and the immutable replay link. A step marked UNKNOWN has no recorded outcome; never report it as passed.",
+        "Inspect live Run status and verdict (PASSED, FAILED, ERROR, CANCELLED), each step's recorded outcome and failure reason, and the immutable replay link. Steps marked UNKNOWN have no recorded outcome and are not passes.",
       inputSchema: z.strictObject({ run_id: runIdSchema }),
       outputSchema: runReceiptSchema,
       annotations: readOnlyAnnotations,
@@ -460,7 +460,7 @@ export function registerQaArmyCloudTools(
       name: "signals_send",
       title: "Send QA Signal",
       description:
-        "Send a production error, telemetry anomaly, or QA signal to queue an asynchronous QA.army Scout investigation for an authorized Project (subject to the Workspace daily signal cap and consecutive-failure circuit breaker). Reproduction investigations may navigate or interact with the Project's target URL and consume Workspace Cloud Run quota when triggered Runs execute. Confirm with the user before submitting signals for sensitive environments.",
+        "Send a production error, telemetry anomaly, or QA signal to queue an asynchronous QA.army Scout investigation for an authorized Project (subject to the Workspace daily signal cap and consecutive-failure circuit breaker). Reproduction investigations may navigate or interact with the Project's target URL and consume Workspace Cloud Run quota when triggered Runs execute.",
       inputSchema: z.strictObject({
         project_id: projectIdSchema,
         message: z

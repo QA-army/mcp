@@ -1,7 +1,7 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.QA-army/mcp",
-  "description": "Plain-language Web, iOS, and Android E2E testing, Cloud Runs, and GitHub PR verification via MCP.",
+  "description": "The agentic AI QA platform & verification cloud — plain-language Web, iOS, and Android E2E testing, Cloud Runs, and PR verification via MCP.",
   "repository": {
     "url": "https://github.com/QA-army/mcp",
     "source": "github"
